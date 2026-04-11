@@ -1,0 +1,24 @@
+{
+  "name": "@rekn/auth",
+  "type": "module",
+  "exports": {
+    ".": {
+      "default": "./src/index.ts"
+    },
+    "./*": {
+      "default": "./src/*.ts"
+    }
+  },
+  "scripts": {},
+  "dependencies": {
+    "@rekn/db": "workspace:*",
+    "@rekn/env": "workspace:*",
+    "better-auth": "catalog:",
+    "dotenv": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@rekn/config": "workspace:*",
+    "typescript": "^5"
+  }
+}

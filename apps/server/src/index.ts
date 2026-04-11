@@ -1,0 +1,141 @@
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+
+import fastifyCors from "@fastify/cors";
+import { LoggingHandlerPlugin } from "@orpc/experimental-pino";
+import { OpenAPIHandler } from "@orpc/openapi/node";
+import { OpenAPIReferencePlugin } from "@orpc/openapi/plugins";
+import { RPCHandler } from "@orpc/server/node";
+import { CORSPlugin } from "@orpc/server/plugins";
+import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
+import { auth } from "@rekn/auth";
+import { env } from "@rekn/env/server";
+import Fastify from "fastify";
+
+import { createContext } from "./lib/context";
+import logger, { envToLogger } from "./lib/logger";
+import { appRouter } from "./routers";
+
+const baseCorsConfig = {
+  origin: env.CORS_ORIGIN,
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "X-Requested-With",
+    "X-Request-Id",
+  ],
+  credentials: true,
+  maxAge: 86_400,
+};
+
+const rpcHandler = new RPCHandler(appRouter, {
+  plugins: [
+    new CORSPlugin({
+      origin: env.CORS_ORIGIN,
+      credentials: true,
+      allowHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
+    }),
+    new LoggingHandlerPlugin({
+      logger,
+      generateId: () => randomUUID(),
+      logRequestResponse: true,
+      logRequestAbort: true,
+    }),
+  ],
+});
+
+const apiHandler = new OpenAPIHandler(appRouter, {
+  plugins: [
+    new OpenAPIReferencePlugin({
+      schemaConverters: [new ZodToJsonSchemaConverter()],
+      docsPath: "/docs",
+    }),
+    new LoggingHandlerPlugin({
+      logger,
+      generateId: () => randomUUID(),
+      logRequestResponse: true,
+      logRequestAbort: true,
+    }),
+  ],
+});
+
+type NodeEnv = "development" | "production" | "test";
+
+const fastify = Fastify({
+  logger: envToLogger[env.NODE_ENV as NodeEnv] ?? true,
+  requestIdHeader: "x-request-id",
+  genReqId: (req) => (req.headers["x-request-id"] as string) ?? randomUUID(),
+  serverFactory: (fastifyHandler) => {
+    const server = createServer(async (req, res) => {
+      const { matched: rpcMatched } = await rpcHandler.handle(req, res, {
+        context: createContext(req.headers),
+        prefix: "/rpc",
+      });
+
+      if (rpcMatched) {
+        return;
+      }
+
+      const { matched: apiMatched } = await apiHandler.handle(req, res, {
+        context: createContext(req.headers),
+        prefix: "/api",
+      });
+
+      if (apiMatched) {
+        return;
+      }
+
+      fastifyHandler(req, res);
+    });
+
+    return server;
+  },
+});
+
+fastify.register(fastifyCors, baseCorsConfig);
+
+fastify.route({
+  method: ["GET", "POST"],
+  url: "/api/auth/*",
+  async handler(request, reply) {
+    try {
+      const url = new URL(request.url, `http://${request.headers.host}`);
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(request.headers)) {
+        if (value) {
+          headers.append(key, value.toString());
+        }
+      }
+      const req = new Request(url.toString(), {
+        method: request.method,
+        headers,
+        body: request.body ? JSON.stringify(request.body) : undefined,
+      });
+      const response = await auth.handler(req);
+      reply.status(response.status);
+      for (const [key, value] of response.headers.entries()) {
+        reply.header(key, value);
+      }
+      reply.send(response.body ? await response.text() : null);
+    } catch (error) {
+      fastify.log.error({ err: error }, "Authentication error");
+      reply.status(500).send({
+        error: "Internal authentication error",
+        code: "AUTH_FAILURE",
+      });
+    }
+  },
+});
+
+fastify.get("/", () => {
+  return "OK";
+});
+
+fastify.listen({ port: env.PORT, host: env.HOST }, (err) => {
+  if (err) {
+    fastify.log.error(err);
+    process.exit(1);
+  }
+  logger.info(`Server running on ${env.HOST}:${env.PORT}`);
+});
