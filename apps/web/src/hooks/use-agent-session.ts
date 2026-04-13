@@ -1,7 +1,10 @@
 import { durableStreamConnection } from "@durable-streams/tanstack-ai-transport";
 import { env } from "@rekn/env/web";
 import { useChat } from "@tanstack/ai-react";
-import { useCallback, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+
+import { orpc } from "@/utils/orpc";
 
 function getOrCreateActorId(): string {
   if (typeof window === "undefined") {
@@ -25,6 +28,13 @@ function buildApiUrl(path: string): string {
 
 export function useAgentSession(sessionId: string) {
   const actorId = useMemo(() => getOrCreateActorId(), []);
+
+  const history = useQuery(
+    orpc.getAgentSessionHistory.queryOptions({
+      input: { sessionId },
+    })
+  );
+
   const connection = useMemo(
     () =>
       durableStreamConnection({
@@ -45,6 +55,24 @@ export function useAgentSession(sessionId: string) {
     body: { actorId },
   });
 
+  // Seed chat with Restate K/V history as a fallback — only once, and only if
+  // the durable stream subscription hasn't already provided data. The stream is
+  // the primary source of truth (catches up via MESSAGES_SNAPSHOT events).
+  // getHistory is a fallback for when the stream has been lost (in-memory restart).
+  const seededRef = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: including chat.setMessages causes re-seeding on every message arrival, clobbering live stream state
+  useEffect(() => {
+    if (
+      !seededRef.current &&
+      chat.messages.length === 0 &&
+      history.data?.messages &&
+      history.data.messages.length > 0
+    ) {
+      seededRef.current = true;
+      chat.setMessages(history.data.messages);
+    }
+  }, [history.data?.messages, chat.messages.length]);
+
   const sendMessage = useCallback(
     async (content: string) => {
       await chat.sendMessage(content);
@@ -55,6 +83,7 @@ export function useAgentSession(sessionId: string) {
   return {
     actorId,
     error: chat.error?.message ?? null,
+    isLoading: history.isLoading && chat.messages.length === 0,
     isSending: chat.isLoading,
     messages: chat.messages,
     sendMessage,

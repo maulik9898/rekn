@@ -448,6 +448,52 @@ const {
 
 ---
 
+## Parallel Tool Execution via Code Mode
+
+### Problem
+
+TanStack AI's `executeToolCalls()` uses a sequential `for...of` loop with `yield*` — each tool blocks until complete before the next starts. Combined with Restate's sequential `ctx.run()` journaling, N tool calls take `sum(all durations)` instead of `max(all durations)`. With expensive tools or subagent calls, this is a significant bottleneck.
+
+No built-in config exists to parallelize: no `toolCallStrategy`, no batch middleware hook, no `Promise.all` path in the source.
+
+### Solution: TanStack AI Code Mode
+
+[Code Mode](https://tanstack.com/blog/tanstack-ai-code-mode) shifts the execution model entirely. Instead of the LLM calling tools one at a time (with the framework dispatching them sequentially), the LLM writes a TypeScript program that composes tools — including `Promise.all` for parallel execution.
+
+```typescript
+import { createCodeMode } from "@tanstack/ai-code-mode";
+import { createNodeIsolateDriver } from "@tanstack/ai-isolate-node";
+
+const { tool, systemPrompt } = createCodeMode({
+  driver: createNodeIsolateDriver(),
+  tools: serverTools,   // same isomorphic tools
+  timeout: 30_000,
+});
+
+const responseStream = chat({
+  adapter: createTanstackDurableChatAdapter(ctx, config),
+  systemPrompts: [SYSTEM_PROMPT, systemPrompt],
+  tools: [tool],        // single execute_typescript tool
+  messages,
+});
+```
+
+**How it works:**
+- `createCodeMode` returns a single `execute_typescript` tool + a system prompt with typed function stubs
+- The LLM writes TypeScript that calls `external_getWeather()`, `external_getTime()`, etc.
+- The sandbox executes the code with full async/await and `Promise.all` support
+- Tools exposed as `external_*` functions run the actual `.server()` implementations
+
+**Events emitted**: `code_mode:execution_started`, `code_mode:console`, `code_mode:external_call`, `code_mode:external_result`, `code_mode:external_error` — accessible via `onCustomEvent` in `useChat`.
+
+**Restate integration consideration**: The entire code execution (including parallel tool calls) could be wrapped in a single `ctx.run()`, journaling all results as one atomic entry. On replay, the full execution result comes from journal. Individual tool durability is traded for batch-level durability with parallel execution.
+
+**Packages**: `@tanstack/ai-code-mode@0.1.2`, `@tanstack/ai-isolate-node@0.1.2`
+
+**Status**: Not yet implemented. Current architecture uses sequential `onBeforeToolCall` middleware. Code Mode is the recommended upgrade path for parallel tool execution.
+
+---
+
 ## References
 
 - [TanStack AI repo](https://github.com/TanStack/ai) — cloned at `/tmp/tanstack-ai-research`
@@ -456,9 +502,14 @@ const {
 - [Durable Streams TypeScript client docs](https://durablestreams.com/typescript-client) — `DurableStream` and `IdempotentProducer`
 - [Durable Streams server README](https://raw.githubusercontent.com/durable-streams/durable-streams/refs/heads/main/packages/server/README.md) — local Node reference server, in-memory default
 - [Electric blog: Durable Transports for your AI SDK](https://electric-sql.com/blog/2026/03/24/durable-transport-ai-sdks) — background and recommended Durable Session flow
+- [TanStack AI Code Mode](https://tanstack.com/blog/tanstack-ai-code-mode) — LLM writes TypeScript programs that compose tools with `Promise.all` for parallel execution
+- [TanStack AI isomorphic tools](https://tanstack.com/ai/latest/docs/tools/tools) — `toolDefinition()`, `.server()`, `.client()` — define schemas once, implement per environment
 - [TanStack AI tool architecture docs](https://tanstack.com/ai/latest/docs/tools/tool-architecture#parallel-tool-execution) — public parallel-tool claim; validated source currently differs for server tools
+- [TanStack AI agent loop strategies](https://tanstack.com/ai/latest/docs/reference/functions/untilFinishReason) — `untilFinishReason(["stop", "length"])`, `maxIterations(N)`, `combineStrategies()`
 - [TanStack AI AG-UI chunk definitions](https://tanstack.com/ai/latest/docs/protocol/chunk-definitions) — StreamChunk type reference for all AG-UI event types
 - [AG-UI SDK compaction](https://docs.ag-ui.com/sdk/js/client/compaction) — `compactEvents()` utility for merging verbose streaming sequences before persistence
+- [Restate AI Parallel Tool Calls](https://docs.restate.dev/ai/patterns/parallelization) — `RestatePromise.all()` for parallel `ctx.run()` with deterministic replay; orchestrator tool pattern and custom agent loop pattern
+- [TanStack AI Code Mode docs](https://tanstack.com/ai/latest/docs/code-mode/code-mode) — `createCodeMode()` API, isolate drivers, custom events, model compatibility
 - [Restate vercel-ai-middleware](https://github.com/restatedev/vercel-ai-middleware) — cloned at `/tmp/restate-ai-middleware-research`
 - [AG-UI protocol](https://github.com/ag-ui-protocol/ag-ui) — cloned at `/tmp/agui-research`
 - [docs/ARCHITECTURE.md](./ARCHITECTURE.md) — system-level architecture (deployment, primitives, workflows)
