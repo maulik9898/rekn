@@ -1,6 +1,8 @@
 import { oc } from "@orpc/contract";
 
 import {
+  GetAgentSessionHistoryInputSchema,
+  GetAgentSessionHistoryResponseSchema,
   HealthCheckResponseSchema,
   PrivateDataResponseSchema,
   protectedErrors,
@@ -26,6 +28,15 @@ export const contract = {
     })
     .errors(protectedErrors)
     .output(PrivateDataResponseSchema),
+  getAgentSessionHistory: oc
+    .route({
+      method: "GET",
+      path: "/agent-sessions/{sessionId}/history",
+      tags: ["Agents"],
+      summary: "Get message history for an agent session",
+    })
+    .input(GetAgentSessionHistoryInputSchema)
+    .output(GetAgentSessionHistoryResponseSchema),
   sendAgentSessionMessage: oc
     .route({
       method: "POST",

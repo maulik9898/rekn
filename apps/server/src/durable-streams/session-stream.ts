@@ -2,7 +2,6 @@ import {
   sanitizeChunkForStorage,
   type TanStackChunk,
 } from "@durable-streams/tanstack-ai-transport";
-import type { AgentSessionStreamEvent } from "@rekn/contracts";
 import { env } from "@rekn/env/server";
 
 /**
@@ -58,26 +57,6 @@ export async function ensureSessionStream(sessionId: string): Promise<void> {
   throw new Error(
     `Failed to create session stream: ${response.status} ${response.statusText}`
   );
-}
-
-export async function appendSessionEvent(
-  sessionId: string,
-  event: AgentSessionStreamEvent
-): Promise<void> {
-  const response = await fetch(sessionStreamUrl(sessionId), {
-    method: "POST",
-    headers: {
-      ...durableStreamHeaders(),
-      "Content-Type": JSON_CONTENT_TYPE,
-    },
-    body: `[${JSON.stringify(event)}]`,
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `Failed to append session event: ${response.status} ${response.statusText}`
-    );
-  }
 }
 
 export async function appendSessionChunk({

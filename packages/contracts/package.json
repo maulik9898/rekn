@@ -6,11 +6,12 @@
   "exports": {
     ".": "./src/index.ts",
     "./contracts": "./src/contracts/index.ts",
-    "./schemas": "./src/schemas/index.ts"
+    "./schemas": "./src/schemas/index.ts",
+    "./tools": "./src/tools/index.ts"
   },
   "dependencies": {
     "@orpc/contract": "catalog:",
-    "ai": "^6.0.158",
+    "@tanstack/ai": "^0.10.1",
     "zod": "catalog:"
   },
   "devDependencies": {

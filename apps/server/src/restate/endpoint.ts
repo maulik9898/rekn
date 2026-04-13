@@ -1,9 +1,9 @@
 import { createEndpointHandler } from "@restatedev/restate-sdk/fetch";
 
-import { agentRunner } from "./services/agent-runner";
 import { agentSession } from "./services/agent-session";
 import { greeter } from "./services/greeter";
+import { toolExecutor } from "./services/tool-executor";
 
 export const restateHandler = createEndpointHandler({
-  services: [greeter, agentRunner, agentSession],
+  services: [greeter, agentSession, toolExecutor],
 });

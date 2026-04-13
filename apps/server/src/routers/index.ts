@@ -1,33 +1,10 @@
 import type { RouterClient } from "@orpc/server";
 import { env } from "@rekn/env/server";
-
+import { connect } from "@restatedev/restate-sdk-clients";
 import { protectedProcedure, publicProcedure } from "../middleware/procedure";
+import type { AgentSession } from "../restate/services/agent-session";
 
-async function sendAgentSessionMessageToRestate(input: {
-  sessionId: string;
-  messageId?: string;
-  actorId?: string;
-  content: string;
-}) {
-  const url = new URL(
-    `/AgentSession/${encodeURIComponent(input.sessionId)}/message/send`,
-    env.RESTATE_INGRESS_URL
-  );
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(input),
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `Restate AgentSession enqueue failed: ${response.status} ${response.statusText}`
-    );
-  }
-}
+const restate = connect({ url: env.RESTATE_INGRESS_URL });
 
 export const appRouter = {
   healthCheck: publicProcedure.healthCheck.handler(() => {
@@ -39,9 +16,28 @@ export const appRouter = {
       user: context.user,
     };
   }),
+  getAgentSessionHistory: publicProcedure.getAgentSessionHistory.handler(
+    async ({ input }) => {
+      const client = restate.objectClient<AgentSession>(
+        { name: "AgentSession" },
+        input.sessionId
+      );
+      const messages = await client.getHistory();
+
+      return {
+        sessionId: input.sessionId,
+        messages,
+      };
+    }
+  ),
   sendAgentSessionMessage: publicProcedure.sendAgentSessionMessage.handler(
     async ({ input }) => {
-      await sendAgentSessionMessageToRestate(input);
+      await restate
+        .objectSendClient<AgentSession>(
+          { name: "AgentSession" },
+          input.sessionId
+        )
+        .message(input);
 
       return {
         accepted: true as const,

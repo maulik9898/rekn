@@ -1,4 +1,4 @@
-import type { UIMessage } from "ai";
+import type { UIMessage } from "@tanstack/ai";
 import { z } from "zod";
 
 export const AgentSessionIdSchema = z
@@ -7,28 +7,20 @@ export const AgentSessionIdSchema = z
   .max(80)
   .regex(/^[a-zA-Z0-9_-]+$/);
 
-export const WeatherToolInputSchema = z.object({
-  city: z.string(),
+export const GetAgentSessionHistoryInputSchema = z.object({
+  sessionId: AgentSessionIdSchema,
 });
 
-export const WeatherToolOutputSchema = z.object({
-  city: z.string(),
-  condition: z.string(),
-  temperatureCelsius: z.number(),
+export const GetAgentSessionHistoryResponseSchema = z.object({
+  sessionId: AgentSessionIdSchema,
+  messages: z.array(z.custom<UIMessage>()),
 });
 
-export type WeatherToolInput = z.infer<typeof WeatherToolInputSchema>;
-export type WeatherToolOutput = z.infer<typeof WeatherToolOutputSchema>;
-
-export type WeatherAgentUIMessage = UIMessage<
-  unknown,
-  Record<string, never>,
-  {
-    getWeather: {
-      input: WeatherToolInput;
-      output: WeatherToolOutput;
-    };
-  }
+export type GetAgentSessionHistoryInput = z.infer<
+  typeof GetAgentSessionHistoryInputSchema
+>;
+export type GetAgentSessionHistoryResponse = z.infer<
+  typeof GetAgentSessionHistoryResponseSchema
 >;
 
 export const SendAgentSessionMessageInputSchema = z.object({
@@ -43,66 +35,9 @@ export const SendAgentSessionMessageResponseSchema = z.object({
   sessionId: AgentSessionIdSchema,
 });
 
-export const AgentSessionChunkRoleSchema = z.enum([
-  "user",
-  "assistant",
-  "system",
-]);
-
-export const AgentSessionChunkValueSchema = z.object({
-  messageId: z.string().min(1),
-  actorId: z.string().min(1),
-  role: AgentSessionChunkRoleSchema,
-  chunk: z.string(),
-  seq: z.number().int().nonnegative(),
-  createdAt: z.string(),
-});
-
-export const AgentSessionStreamEventSchema = z.object({
-  type: z.literal("chunk"),
-  key: z.string().min(1),
-  value: AgentSessionChunkValueSchema,
-  headers: z.object({
-    operation: z.literal("insert"),
-    txid: z.string().optional(),
-  }),
-});
-
 export type SendAgentSessionMessageInput = z.infer<
   typeof SendAgentSessionMessageInputSchema
 >;
 export type SendAgentSessionMessageResponse = z.infer<
   typeof SendAgentSessionMessageResponseSchema
 >;
-export type AgentSessionChunkValue = z.infer<
-  typeof AgentSessionChunkValueSchema
->;
-export type AgentSessionStreamEvent = z.infer<
-  typeof AgentSessionStreamEventSchema
->;
-
-export type AgentSessionStoredChunk =
-  | {
-      type: "whole-message";
-      message: WeatherAgentUIMessage;
-    }
-  | {
-      type: "text-delta";
-      textDelta: string;
-    }
-  | {
-      type: "tool-call";
-      toolCallId: string;
-      toolName: string;
-      args: Record<string, unknown>;
-    }
-  | {
-      type: "tool-result";
-      toolCallId: string;
-      toolName: string;
-      output: Record<string, unknown>;
-    }
-  | {
-      type: "status";
-      status: "streaming" | "complete";
-    };
