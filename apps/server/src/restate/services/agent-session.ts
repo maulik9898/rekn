@@ -32,79 +32,85 @@ const SNAPSHOT_EVENT_TYPES = new Set(["TOOL_CALL_END", "STEP_FINISHED"]);
 export const agentSession = restate.object({
   name: "AgentSession",
   handlers: {
-    message: async (
-      ctx: restate.ObjectContext,
-      input: MessageInput
-    ): Promise<{ accepted: true }> => {
-      const sessionId = ctx.key;
-      const currentMessages =
-        (await ctx.get<UIMessage[]>(MESSAGES_STATE_KEY)) ?? [];
-      const lastEpoch = (await ctx.get<number>(TURN_EPOCH_STATE_KEY)) ?? 0;
-      const turnEpoch = lastEpoch + 1;
+    message: restate.handlers.object.exclusive(
+      {
+        inactivityTimeout: { minutes: 15 },
+        abortTimeout: { minutes: 5 },
+      },
+      async (
+        ctx: restate.ObjectContext,
+        input: MessageInput
+      ): Promise<{ accepted: true }> => {
+        const sessionId = ctx.key;
+        const currentMessages =
+          (await ctx.get<UIMessage[]>(MESSAGES_STATE_KEY)) ?? [];
+        const lastEpoch = (await ctx.get<number>(TURN_EPOCH_STATE_KEY)) ?? 0;
+        const turnEpoch = lastEpoch + 1;
 
-      const { messages, latestUserMessage } = normalizeInput({
-        input,
-        currentMessages,
-        fallbackMessageId: ctx.rand.uuidv4(),
-      });
+        const { messages, latestUserMessage } = normalizeInput({
+          input,
+          currentMessages,
+          fallbackMessageId: ctx.rand.uuidv4(),
+        });
 
-      const publisher = createChunkPublisher(sessionId, sessionId, turnEpoch);
+        const publisher = createChunkPublisher(sessionId, sessionId, turnEpoch);
 
-      await ensureSessionStream(sessionId);
+        await ctx.run("ensure-stream", () => ensureSessionStream(sessionId));
 
-      const publishSnapshot = async (msgs: UIMessage[]) => {
-        publisher.push({
-          type: "MESSAGES_SNAPSHOT",
-          messages: msgs,
-        } as TanStackChunk);
-        await publisher.flush();
-      };
+        const publishSnapshot = async (msgs: UIMessage[]) => {
+          publisher.push({
+            type: "MESSAGES_SNAPSHOT",
+            messages: msgs,
+          } as TanStackChunk);
+          await publisher.flush();
+        };
 
-      // Seed stream so late-joining clients can catch up (in-memory restart)
-      await publishSnapshot(messages);
+        // Seed stream so late-joining clients can catch up (in-memory restart)
+        await publishSnapshot(messages);
 
-      // Echo user message
-      for (const chunk of toMessageEchoChunks(latestUserMessage)) {
-        publisher.push(chunk);
-      }
-      await publisher.flush();
-
-      const { tools, codeModeSystemPrompt } = buildAgentTools(ctx);
-
-      const processor = new StreamProcessor({ initialMessages: messages });
-      const responseStream = chat({
-        adapter: createTanstackDurableChatAdapter(ctx, {
-          model: "gpt-5.4-mini",
-          apiKey: env.ANTHROPIC_API_KEY,
-          baseURL: env.ANTHROPIC_BASE_URL,
-        }),
-        agentLoopStrategy: untilFinishReason(["stop", "length"]),
-        systemPrompts: [SYSTEM_PROMPT, codeModeSystemPrompt],
-        messages: convertMessagesToModelMessages(messages) as never,
-        modelOptions: {
-          store: false,
-        },
-        tools,
-      });
-
-      for await (const chunk of responseStream) {
-        processor.processChunk(chunk);
-        await publisher.pushAndMaybeFlush(chunk);
-
-        if (SNAPSHOT_EVENT_TYPES.has(chunk.type)) {
-          await publishSnapshot(processor.getMessages());
+        // Echo user message
+        for (const chunk of toMessageEchoChunks(latestUserMessage)) {
+          publisher.push(chunk);
         }
+        await publisher.flush();
+
+        const { tools, codeModeSystemPrompt } = buildAgentTools(ctx);
+
+        const processor = new StreamProcessor({ initialMessages: messages });
+        const responseStream = chat({
+          adapter: createTanstackDurableChatAdapter(ctx, {
+            model: "gpt-5.4-mini",
+            apiKey: env.ANTHROPIC_API_KEY,
+            baseURL: env.ANTHROPIC_BASE_URL,
+          }),
+          agentLoopStrategy: untilFinishReason(["stop", "length"]),
+          systemPrompts: [SYSTEM_PROMPT, codeModeSystemPrompt],
+          messages: convertMessagesToModelMessages(messages) as never,
+          modelOptions: {
+            store: false,
+          },
+          tools,
+        });
+
+        for await (const chunk of responseStream) {
+          processor.processChunk(chunk);
+          await publisher.pushAndMaybeFlush(chunk);
+
+          if (SNAPSHOT_EVENT_TYPES.has(chunk.type)) {
+            await publishSnapshot(processor.getMessages());
+          }
+        }
+        await publisher.flush();
+
+        const finalMessages = processor.getMessages();
+        await publishSnapshot(finalMessages);
+
+        ctx.set<UIMessage[]>(MESSAGES_STATE_KEY, finalMessages);
+        ctx.set<number>(TURN_EPOCH_STATE_KEY, turnEpoch);
+
+        return { accepted: true };
       }
-      await publisher.flush();
-
-      const finalMessages = processor.getMessages();
-      await publishSnapshot(finalMessages);
-
-      ctx.set<UIMessage[]>(MESSAGES_STATE_KEY, finalMessages);
-      ctx.set<number>(TURN_EPOCH_STATE_KEY, turnEpoch);
-
-      return { accepted: true };
-    },
+    ),
 
     getHistory: restate.handlers.object.shared(
       async (ctx: restate.ObjectSharedContext) =>

@@ -17,15 +17,18 @@ const toolMap = new Map<string, ServerTool>(
 export const toolExecutor = restate.service({
   name: "ToolExecutor",
   handlers: {
-    execute: (
-      _ctx: restate.Context,
+    execute: async (
+      ctx: restate.Context,
       input: { toolName: string; args: unknown }
     ) => {
       const tool = toolMap.get(input.toolName);
       if (!tool?.execute) {
         throw new restate.TerminalError(`Unknown tool: ${input.toolName}`);
       }
-      return tool.execute(input.args);
+      const executeFn = tool.execute;
+      return await ctx.run(`exec:${input.toolName}`, () =>
+        executeFn(input.args)
+      );
     },
   },
 });

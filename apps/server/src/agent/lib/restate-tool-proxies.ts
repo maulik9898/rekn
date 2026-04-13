@@ -14,10 +14,17 @@ export function createRestateToolProxies(
 ): ServerTool[] {
   return tools.map((tool) => ({
     ...tool,
-    execute: (args: unknown) =>
-      ctx.serviceClient(toolExecutor).execute({
-        toolName: tool.name,
-        args,
-      }),
+    execute: async (args: unknown) => {
+      try {
+        return await ctx.serviceClient(toolExecutor).execute({
+          toolName: tool.name,
+          args,
+        });
+      } catch (error) {
+        return {
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
   }));
 }
