@@ -111,6 +111,7 @@ packages/
 - Shared contracts/schemas go in `packages/contracts`
 - Environment variables are typed via `packages/env` — import from `@rekn/env/server` or `@rekn/env/web`
 - NEVER run database commands (`db:push`, `db:generate`, `db:migrate`, `db:studio`) unless the user explicitly tells you to
+- NEVER run dev servers (`bun run dev`, `bun run dev:server`, `bun run dev:web`) — the user runs these themselves
 
 ## Review Guidelines
 
@@ -119,3 +120,46 @@ packages/
 - Check that Restate integration patterns follow documented patterns (Virtual Objects, journal-based recovery, durable streams).
 - Confirm responses match shared contracts in `packages/contracts`.
 - Keep code clean and consistent: DRY, strict typing, predictable patterns, minimal comments.
+
+<!-- intent-skills:start -->
+# Skill mappings - when working in these areas, load the linked skill file into context.
+skills:
+  - task: "AI chat, streaming, useChat, or server-side chat() endpoints"
+    load: "node_modules/@tanstack/ai/skills/ai-core/SKILL.md"
+  - task: "Chat UI with useChat hook, message rendering, or SSE streaming from client"
+    load: "node_modules/@tanstack/ai/skills/ai-core/chat-experience/SKILL.md"
+  - task: "AI tool definitions, tool calling, tool approval flows, or client tools"
+    load: "node_modules/@tanstack/ai/skills/ai-core/tool-calling/SKILL.md"
+  - task: "AG-UI streaming protocol, SSE event types, or server-sent events for AI"
+    load: "node_modules/@tanstack/ai/skills/ai-core/ag-ui-protocol/SKILL.md"
+  - task: "AI provider adapters (OpenAI, Anthropic, Gemini, Ollama, Grok, Groq)"
+    load: "node_modules/@tanstack/ai/skills/ai-core/adapter-configuration/SKILL.md"
+  - task: "Chat middleware, lifecycle hooks, analytics, or tool caching"
+    load: "node_modules/@tanstack/ai/skills/ai-core/middleware/SKILL.md"
+  - task: "Structured LLM outputs with JSON schema, Zod outputSchema"
+    load: "node_modules/@tanstack/ai/skills/ai-core/structured-outputs/SKILL.md"
+  - task: "Connecting useChat to a custom backend or non-TanStack-AI server"
+    load: "node_modules/@tanstack/ai/skills/ai-core/custom-backend-integration/SKILL.md"
+  - task: "Durable streams setup, creating streams, reading with offsets"
+    load: "apps/server/node_modules/@durable-streams/client/skills/getting-started/SKILL.md"
+  - task: "Reading durable streams, live mode, SSE, subscriptions, reconnection"
+    load: "apps/server/node_modules/@durable-streams/client/skills/reading-streams/SKILL.md"
+  - task: "Writing or appending data to durable streams, IdempotentProducer"
+    load: "apps/server/node_modules/@durable-streams/client/skills/writing-data/SKILL.md"
+  - task: "Durable streams production deployment, Caddy, caching, CORS"
+    load: "apps/server/node_modules/@durable-streams/client/skills/go-to-production/SKILL.md"
+  - task: "TanStack Router Vite plugin, code splitting, route generation"
+    load: "apps/web/node_modules/@tanstack/router-plugin/skills/router-plugin/SKILL.md"
+  - task: "TanStack Router core concepts, route trees, createRouter, file conventions"
+    # To load this skill, run: npx @tanstack/intent@latest list | grep router-core
+  - task: "Route navigation, Link component, useNavigate, preloading, scroll restoration"
+    # To load this skill, run: npx @tanstack/intent@latest list | grep navigation
+  - task: "Route data loading, loaders, staleTime, pendingComponent, router context"
+    # To load this skill, run: npx @tanstack/intent@latest list | grep data-loading
+  - task: "Route auth guards, beforeLoad, redirect, protected routes, RBAC"
+    # To load this skill, run: npx @tanstack/intent@latest list | grep auth-and-guards
+  - task: "Route search params, validation, Zod adapters, search middlewares"
+    # To load this skill, run: npx @tanstack/intent@latest list | grep search-params
+  - task: "Environment variables, .env files, dotenv configuration"
+    load: "node_modules/dotenv/skills/dotenv/SKILL.md"
+<!-- intent-skills:end -->

@@ -513,12 +513,16 @@ Who can create/steer/queue/cancel agents. Multi-tenant isolation. Stream access 
 ### Durable Streams
 - [Durable Streams — Concepts](https://durablestreams.com/concepts) — Core protocol: HTTP operations, offsets, producer idempotency, SSE, lifecycle
 - [Durable Streams — Vercel AI SDK Integration](https://durablestreams.com/vercel-ai-sdk) — `@durable-streams/aisdk-transport`, resumable chat transport
+- [`@durable-streams/aisdk-transport` README](https://github.com/durable-streams/durable-streams/blob/main/packages/aisdk-transport/README.md) — API reference: `toDurableStreamResponse`, `createDurableChatTransport`, response contract, progressive integration guide
 - [Durable Streams — TanStack AI Integration](https://durablestreams.com/tanstack-ai) — Durable session pattern, sync-based paradigm, multi-device collaboration
+- [Durable Transport for AI SDKs](https://electric-sql.com/blog/2026/03/24/durable-transport-ai-sdks) — Transport adapters for TanStack AI and Vercel AI SDK, sync-based architecture, multi-user collaboration via shared streams
+- [Durable Sessions for Collaborative AI](https://electric-sql.com/blog/2026/01/12/durable-sessions-for-collaborative-ai) — Session-level sync pattern: multiplexed chunks/presence/agents over single stream, TanStack DB materialization, optimistic mutations, multi-user multi-agent collaboration
 - [Durable Streams + Rivet Actors (PDF)](./Durable%20Streams%20+%20Rivet%20Actors.pdf) — Actors as brains, streams as pipes. Backpressure, crash recovery, client reconnect patterns
 
 ### Restate (Durable Execution)
 - [Restate — AI Overview](https://docs.restate.dev/ai) — Durable agent primitives: Virtual Objects, journaling, awakeables, Vercel AI middleware
 - [Restate — Durable Agents Pattern](https://docs.restate.dev/ai/patterns/durable-agents) — Turn loop with `ctx.run()`, tool durability, crash recovery via journal replay
+- [Restate — Durable Sessions](https://docs.restate.dev/ai/patterns/durable-sessions) — Virtual Objects as chat sessions, K/V state for conversation history, built-in concurrency control (auto-queuing)
 - [Restate — Parallelization Pattern](https://docs.restate.dev/ai/patterns/parallelization) — `RestatePromise.all()` for parallel tool calls, per-step retry with partial progress preservation
 - [Restate — AI Examples Repo](https://github.com/restatedev/ai-examples) — Working examples: Vercel AI, OpenAI Agents, custom loops, human-in-loop, multi-agent
 - [Durable Coding Agent with Restate + Modal](https://www.restate.dev/blog/durable-coding-agent-with-restate-and-modal) — Production agent: plan → execute loop, sandbox lifecycle, out-of-band streaming, SAGA cleanup

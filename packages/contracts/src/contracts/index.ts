@@ -4,6 +4,8 @@ import {
   HealthCheckResponseSchema,
   PrivateDataResponseSchema,
   protectedErrors,
+  SendAgentSessionMessageInputSchema,
+  SendAgentSessionMessageResponseSchema,
 } from "../schemas";
 
 export const contract = {
@@ -24,6 +26,15 @@ export const contract = {
     })
     .errors(protectedErrors)
     .output(PrivateDataResponseSchema),
+  sendAgentSessionMessage: oc
+    .route({
+      method: "POST",
+      path: "/agent-sessions/messages",
+      tags: ["Agents"],
+      summary: "Send a message to an agent session",
+    })
+    .input(SendAgentSessionMessageInputSchema)
+    .output(SendAgentSessionMessageResponseSchema),
 };
 
 export type Contract = typeof contract;

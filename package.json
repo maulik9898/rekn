@@ -42,10 +42,14 @@
     "fix": "bun x ultracite fix",
     "lint": "bun x ultracite check",
     "changeset": "changeset",
+    "restate:up": "docker compose up restate -d",
+    "restate:down": "docker compose down restate",
+    "restate:register": "docker compose exec -T restate restate deployments register --yes --force --use-http1.1 http://host.docker.internal:9080",
     "prepare": "husky"
   },
   "dependencies": {
     "@rekn/env": "workspace:*",
+    "@tanstack/intent": "^0.0.29",
     "dotenv": "catalog:",
     "zod": "catalog:"
   },

@@ -12,9 +12,12 @@ import { auth } from "@rekn/auth";
 import { env } from "@rekn/env/server";
 import Fastify from "fastify";
 
+import { startLocalDurableStreamServer } from "./durable-streams/local-server";
 import { createContext } from "./lib/context";
 import logger, { envToLogger } from "./lib/logger";
+import { createRestateServer } from "./restate/server";
 import { appRouter } from "./routers";
+import { registerAgentSessionStreamRoutes } from "./routes/agent-session-stream";
 
 const baseCorsConfig = {
   origin: env.CORS_ORIGIN,
@@ -93,7 +96,10 @@ const fastify = Fastify({
   },
 });
 
+await startLocalDurableStreamServer();
+
 fastify.register(fastifyCors, baseCorsConfig);
+registerAgentSessionStreamRoutes(fastify);
 
 fastify.route({
   method: ["GET", "POST"],
@@ -138,4 +144,9 @@ fastify.listen({ port: env.PORT, host: env.HOST }, (err) => {
     process.exit(1);
   }
   logger.info(`Server running on ${env.HOST}:${env.PORT}`);
+});
+
+// Restate handler server — separate port, called by Restate server only
+createRestateServer().listen(env.RESTATE_PORT, env.HOST, () => {
+  logger.info(`Restate handlers on ${env.HOST}:${env.RESTATE_PORT}`);
 });

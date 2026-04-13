@@ -1,0 +1,17 @@
+services:
+  restate:
+    image: docker.restate.dev/restatedev/restate:latest
+    ports:
+      - "8080:8080" # Ingress
+      - "9070:9070" # Admin
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - restate-data:/restate-data
+    environment:
+      RESTATE_NODE_NAME: restate-1
+      RESTATE_LOG_FILTER: "restate=info"
+      RESTATE_INGRESS__ADVERTISED_ADDRESS: "http://localhost:8080/"
+
+volumes:
+  restate-data:
