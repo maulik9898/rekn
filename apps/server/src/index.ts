@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import v8 from "node:v8";
 
 import fastifyCors from "@fastify/cors";
 import { LoggingHandlerPlugin } from "@orpc/experimental-pino";
@@ -17,7 +18,9 @@ import { createContext } from "./lib/context";
 import logger, { envToLogger } from "./lib/logger";
 import { createRestateServer } from "./restate/server";
 import { appRouter } from "./routers";
+import { DURABLE_STREAM_EXPOSED_HEADERS } from "./routes/_durable-stream-proxy";
 import { registerAgentSessionStreamRoutes } from "./routes/agent-session-stream";
+import { registerLifecycleStreamRoutes } from "./routes/lifecycle-stream";
 
 const baseCorsConfig = {
   origin: env.CORS_ORIGIN,
@@ -28,6 +31,9 @@ const baseCorsConfig = {
     "X-Requested-With",
     "X-Request-Id",
   ],
+  // Without exposing Durable Streams headers the browser can't advance
+  // past offset=-1 and long-polls in a tight loop.
+  exposedHeaders: [...DURABLE_STREAM_EXPOSED_HEADERS],
   credentials: true,
   maxAge: 86_400,
 };
@@ -100,6 +106,7 @@ await startLocalDurableStreamServer();
 
 fastify.register(fastifyCors, baseCorsConfig);
 registerAgentSessionStreamRoutes(fastify);
+registerLifecycleStreamRoutes(fastify);
 
 fastify.route({
   method: ["GET", "POST"],
@@ -136,6 +143,26 @@ fastify.route({
 
 fastify.get("/", () => {
   return "OK";
+});
+
+// Temporary probe — strip once the OOM investigation is closed.
+fastify.get("/debug/memory", () => {
+  const m = process.memoryUsage();
+  const mb = (n: number) => Math.round(n / 1024 / 1024);
+  return {
+    heapUsed_mb: mb(m.heapUsed),
+    heapTotal_mb: mb(m.heapTotal),
+    rss_mb: mb(m.rss),
+    external_mb: mb(m.external),
+    arrayBuffers_mb: mb(m.arrayBuffers),
+  };
+});
+
+// Temporary — strip once the OOM investigation is closed.
+// `kill -USR2 <pid>` to capture a heap snapshot on demand.
+process.on("SIGUSR2", () => {
+  const path = v8.writeHeapSnapshot();
+  logger.info({ path }, "heap snapshot written");
 });
 
 fastify.listen({ port: env.PORT, host: env.HOST }, (err) => {

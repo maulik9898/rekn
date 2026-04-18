@@ -1,4 +1,18 @@
-import { compactEvents } from "@ag-ui/client";
+// ⚠️ DO NOT REMOVE THIS COMMENT OR RE-ENABLE compactEvents WITHOUT FIRST
+// READING issues/002-duplicate-tool-calls-parser-bug.md.
+//
+// compactEvents from @ag-ui/client reorders stream chunks so that TOOL_CALL_*
+// events land before TEXT_MESSAGE_START within the same run. That ordering
+// trips a parser bug in @tanstack/ai's StreamProcessor: it creates a synthetic
+// `msg-*` id for the tool, renames the message on TEXT_MESSAGE_START, but
+// never updates `toolCallToMessage`, so the later result-bearing TOOL_CALL_END
+// is silently dropped. Net effect in the UI: tool cards stuck on RUNNING and
+// stale `toolCallId`s re-executing on the next turn.
+//
+// Disabling the import is intentional — confirmed across sessions f9041909,
+// 02898101, 0c4767f5, 5382a881. See the issue file for full evidence,
+// reproduction, and the upstream patch needed before this can be re-enabled.
+// import { compactEvents } from "@ag-ui/client";
 import type * as restate from "@restatedev/restate-sdk";
 import type { StreamChunk } from "@tanstack/ai";
 import { createOpenaiChat, type OpenAIChatModel } from "@tanstack/ai-openai";
@@ -10,7 +24,8 @@ interface DurableChatAdapterConfig {
 }
 
 export function createTanstackDurableChatAdapter(
-  ctx: restate.ObjectContext,
+  // biome-ignore lint/suspicious/noExplicitAny: adapter is state-agnostic, only uses ctx.run
+  ctx: restate.ObjectContext<any>,
   config: DurableChatAdapterConfig
 ) {
   const adapter = createOpenaiChat(config.model, config.apiKey, {
@@ -49,15 +64,12 @@ export function createTanstackDurableChatAdapter(
         return buffered;
       });
 
-      // StreamChunk (TanStack AI) and BaseEvent (AG-UI) are structurally
-      // identical at runtime (same field names, same string event type values)
-      // but defined independently. compactEvents merges TEXT_MESSAGE_CONTENT
-      // deltas and TOOL_CALL_ARGS into single events, reducing durable stream writes.
-      const compacted = compactEvents(
-        chunks as never
-      ) as unknown as StreamChunk[];
-
-      for (const chunk of compacted) {
+      // ⚠️ DO NOT REMOVE THIS COMMENT. compactEvents from @ag-ui/client is
+      // intentionally bypassed here — it triggers a tool-result drop bug in
+      // @tanstack/ai's StreamProcessor. See issues/002-duplicate-tool-calls-
+      // parser-bug.md before re-enabling. Direct yield preserves raw chunk
+      // order from the OpenAI adapter, which avoids the reorder path.
+      for (const chunk of chunks) {
         yield chunk;
       }
     },

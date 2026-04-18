@@ -13,6 +13,7 @@ export async function startLocalDurableStreamServer(): Promise<void> {
   localDurableStreamServer = new DurableStreamTestServer({
     host: env.DURABLE_STREAMS_HOST,
     port: env.DURABLE_STREAMS_PORT,
+    dataDir: "./data/streams",
   });
 
   try {

@@ -1,15 +1,20 @@
-import { SendAgentSessionMessageInputSchema } from "@rekn/contracts";
+import {
+  SendAgentSessionMessageInputSchema,
+  SUBAGENT_RESULT_PART_TYPE,
+} from "@rekn/contracts";
 import type { UIMessage } from "@tanstack/ai";
 import { z } from "zod";
 
 const TanStackChatInputSchema = z.object({
   messages: z.array(z.custom<UIMessage>()),
+  // `data.actorId` is required — every TanStack-shape request must identify
+  // its actor so lifecycle streams and sticky-actor invariants can't silently
+  // break when a caller forgets to include it.
   data: z
     .object({
-      actorId: z.string().min(1).optional(),
+      actorId: z.string().min(1),
     })
-    .loose()
-    .optional(),
+    .loose(),
 });
 
 export type MessageInput =
@@ -24,6 +29,33 @@ function createUserMessage(input: { id: string; content: string }): UIMessage {
   };
 }
 
+function createSubagentResultMessage(input: {
+  id: string;
+  agentId: string;
+  task: string;
+  result: string;
+}): UIMessage {
+  return {
+    id: input.id,
+    role: "user",
+    parts: [
+      // Custom part: UI detects this and renders a result card.
+      {
+        type: SUBAGENT_RESULT_PART_TYPE,
+        agentId: input.agentId,
+        task: input.task,
+        result: input.result,
+      },
+      // Plain-text shadow so the LLM adapter has content to serialize
+      // when converting this message for the model.
+      {
+        type: "text",
+        content: `[Subagent "${input.task}" (${input.agentId}) result]\n\n${input.result}`,
+      },
+    ],
+  } as UIMessage;
+}
+
 export function normalizeInput({
   input,
   currentMessages,
@@ -33,10 +65,16 @@ export function normalizeInput({
   currentMessages: UIMessage[];
   fallbackMessageId: string;
 }): { messages: UIMessage[]; latestUserMessage: UIMessage } {
-  const tanstackInput = TanStackChatInputSchema.safeParse(input);
+  // Cheap discriminator — TanStack chat payloads carry `messages[]`, the
+  // legacy/subagent path carries `content`. Avoids running a full Zod parse
+  // of the whole message history on the hot path when unnecessary.
+  const isTanstackShape = Array.isArray(
+    (input as { messages?: unknown }).messages
+  );
 
-  if (tanstackInput.success) {
-    const latestUserMessage = [...tanstackInput.data.messages]
+  if (isTanstackShape) {
+    const tanstackInput = TanStackChatInputSchema.parse(input);
+    const latestUserMessage = [...tanstackInput.messages]
       .reverse()
       .find((message) => message.role === "user");
 
@@ -51,10 +89,18 @@ export function normalizeInput({
   }
 
   const legacyInput = SendAgentSessionMessageInputSchema.parse(input);
-  const latestUserMessage = createUserMessage({
-    id: legacyInput.messageId ?? fallbackMessageId,
-    content: legacyInput.content,
-  });
+
+  const latestUserMessage = legacyInput.subagentResult
+    ? createSubagentResultMessage({
+        id: legacyInput.messageId ?? fallbackMessageId,
+        agentId: legacyInput.subagentResult.agentId,
+        task: legacyInput.subagentResult.task,
+        result: legacyInput.content,
+      })
+    : createUserMessage({
+        id: legacyInput.messageId ?? fallbackMessageId,
+        content: legacyInput.content,
+      });
 
   return {
     messages: [...currentMessages, latestUserMessage],

@@ -1,39 +1,13 @@
-import { pipeline, Readable } from "node:stream";
-
 import { AgentSessionIdSchema } from "@rekn/contracts";
 import { env } from "@rekn/env/server";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 
 import {
   buildDurableStreamUrl,
   buildSessionStreamPath,
-  durableStreamHeaders,
   ensureSessionStream,
 } from "../durable-streams/session-stream";
-
-function getCorsHeaders(request: FastifyRequest): Record<string, string> {
-  const origin = request.headers.origin;
-  if (!origin) {
-    return {};
-  }
-  return {
-    "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Credentials": "true",
-  };
-}
-
-function isExpectedStreamClose(error: unknown): boolean {
-  if (!(error instanceof Error)) {
-    return false;
-  }
-
-  const code = (error as NodeJS.ErrnoException).code;
-  return (
-    code === "ABORT_ERR" ||
-    code === "ERR_STREAM_PREMATURE_CLOSE" ||
-    code === "ERR_STREAM_WRITE_AFTER_END"
-  );
-}
+import { proxyDurableStream } from "./_durable-stream-proxy";
 
 export function registerAgentSessionStreamRoutes(fastify: FastifyInstance) {
   fastify.post<{
@@ -54,9 +28,7 @@ export function registerAgentSessionStreamRoutes(fastify: FastifyInstance) {
 
     const response = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request.body ?? {}),
     });
 
@@ -82,91 +54,18 @@ export function registerAgentSessionStreamRoutes(fastify: FastifyInstance) {
         return;
       }
 
-      const incomingUrl = new URL(
-        request.url,
-        `http://${request.headers.host ?? "localhost"}`
-      );
+      // Ensure before proxying: the client subscribes to the stream on page
+      // load, before any message is sent, so the VO's per-turn `ensure-stream`
+      // hasn't fired yet — a brand-new session would 404 without this.
       await ensureSessionStream(sessionId.data);
 
-      const upstreamUrl = new URL(
-        buildDurableStreamUrl(buildSessionStreamPath(sessionId.data))
-      );
-
-      for (const [key, value] of incomingUrl.searchParams.entries()) {
-        upstreamUrl.searchParams.append(key, value);
-      }
-
-      const accept = request.headers.accept;
-      const upstreamResponse = await fetch(upstreamUrl, {
-        headers: {
-          ...(accept ? { Accept: accept } : {}),
-          ...durableStreamHeaders(),
-        },
+      await proxyDurableStream({
+        request,
+        reply,
+        upstreamUrl: new URL(
+          buildDurableStreamUrl(buildSessionStreamPath(sessionId.data))
+        ),
       });
-
-      const isSSE = upstreamResponse.headers
-        .get("content-type")
-        ?.includes("text/event-stream");
-
-      if (isSSE && upstreamResponse.body) {
-        // SSE: hijack the raw socket so Fastify doesn't buffer the response.
-        reply.hijack();
-        const raw = reply.raw;
-
-        const headers: Record<string, string> = {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-          "X-Accel-Buffering": "no",
-          ...getCorsHeaders(request),
-        };
-
-        raw.writeHead(upstreamResponse.status, headers);
-
-        const readable = Readable.fromWeb(upstreamResponse.body);
-
-        raw.on("close", () => {
-          readable.unpipe(raw);
-          readable.destroy();
-        });
-
-        pipeline(readable, raw, (error) => {
-          if (error && !isExpectedStreamClose(error)) {
-            request.log.warn({ err: error }, "SSE stream proxy failed");
-          }
-        });
-
-        return;
-      }
-
-      // Non-SSE: normal proxy pass-through (initial JSON snapshot, etc.)
-      for (const [key, value] of upstreamResponse.headers.entries()) {
-        const lowerKey = key.toLowerCase();
-        if (
-          lowerKey === "connection" ||
-          lowerKey === "transfer-encoding" ||
-          lowerKey.startsWith("access-control-")
-        ) {
-          continue;
-        }
-        reply.header(key, value);
-      }
-
-      reply.header("Cache-Control", "no-store");
-      reply.status(upstreamResponse.status);
-
-      for (const [k, v] of Object.entries(getCorsHeaders(request))) {
-        reply.header(k, v);
-      }
-
-      if (!upstreamResponse.body) {
-        reply.send();
-        return;
-      }
-
-      const readable = Readable.fromWeb(upstreamResponse.body);
-      request.raw.on("close", () => readable.destroy());
-      reply.send(readable);
     }
   );
 }

@@ -8,10 +8,12 @@ import { appendSessionChunkBatch } from "../../durable-streams/session-stream";
  * and tool calls without waiting for the entire turn to finish.
  */
 export const FLUSH_EVENT_TYPES = new Set([
+  "RUN_STARTED",
+  "RUN_FINISHED",
   "TEXT_MESSAGE_END",
   "TOOL_CALL_END",
   "STEP_FINISHED",
-  "RUN_FINISHED",
+  "CUSTOM",
 ]);
 
 export function createChunkPublisher(

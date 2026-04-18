@@ -40,26 +40,80 @@ function sessionStreamUrl(sessionId: string): string {
   return buildDurableStreamUrl(buildSessionStreamPath(sessionId));
 }
 
-export async function ensureSessionStream(sessionId: string): Promise<void> {
-  const response = await fetch(sessionStreamUrl(sessionId), {
+/**
+ * Idempotent PUT that creates the stream on first write. Treats both 201
+ * (created) and 409 (already exists) as success; the optional `extraHeaders`
+ * carries values like `Stream-TTL` that only apply to specific stream kinds.
+ */
+export async function ensureStream(
+  url: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<void> {
+  const response = await fetch(url, {
     method: "PUT",
     headers: {
       ...durableStreamHeaders(),
       "Content-Type": JSON_CONTENT_TYPE,
+      ...extraHeaders,
     },
   });
 
-  // 201 = created, 409 = already exists — both are fine
   if (response.ok || response.status === 409) {
     return;
   }
 
   throw new Error(
-    `Failed to create session stream: ${response.status} ${response.statusText}`
+    `Failed to create stream at ${url}: ${response.status} ${response.statusText}`
   );
 }
 
-export async function appendSessionChunk({
+/**
+ * POST a pre-serialized JSON array body to the stream. Returns on 2xx or 204.
+ * Producer headers (Producer-Id / -Epoch / -Seq) and stream-kind headers
+ * (e.g. Stream-TTL) both flow through `extraHeaders`.
+ */
+export async function appendStreamEvents(
+  url: string,
+  body: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<void> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      ...durableStreamHeaders(),
+      "Content-Type": JSON_CONTENT_TYPE,
+      ...extraHeaders,
+    },
+    body,
+  });
+
+  if (response.ok || response.status === 204) {
+    return;
+  }
+
+  const detail = await response.text().catch(() => "");
+  throw new Error(
+    `Failed to append to ${url}: ${response.status} ${response.statusText}${detail ? ` — ${detail}` : ""}`
+  );
+}
+
+export function ensureSessionStream(sessionId: string): Promise<void> {
+  return ensureStream(sessionStreamUrl(sessionId));
+}
+
+function producerHeaders(
+  producerId: string,
+  producerEpoch: number,
+  producerSeq: number
+): Record<string, string> {
+  return {
+    "Producer-Id": producerId,
+    "Producer-Epoch": producerEpoch.toString(),
+    "Producer-Seq": producerSeq.toString(),
+  };
+}
+
+export function appendSessionChunk({
   sessionId,
   chunk,
   producerId,
@@ -72,28 +126,14 @@ export async function appendSessionChunk({
   producerEpoch: number;
   producerSeq: number;
 }): Promise<void> {
-  const response = await fetch(sessionStreamUrl(sessionId), {
-    method: "POST",
-    headers: {
-      ...durableStreamHeaders(),
-      "Content-Type": JSON_CONTENT_TYPE,
-      "Producer-Id": producerId,
-      "Producer-Epoch": producerEpoch.toString(),
-      "Producer-Seq": producerSeq.toString(),
-    },
-    body: `[${JSON.stringify(sanitizeChunkForStorage(chunk))}]`,
-  });
-
-  if (response.ok || response.status === 204) {
-    return;
-  }
-
-  throw new Error(
-    `Failed to append session chunk: ${response.status} ${response.statusText}`
+  return appendStreamEvents(
+    sessionStreamUrl(sessionId),
+    `[${JSON.stringify(sanitizeChunkForStorage(chunk))}]`,
+    producerHeaders(producerId, producerEpoch, producerSeq)
   );
 }
 
-export async function appendSessionChunkBatch({
+export function appendSessionChunkBatch({
   sessionId,
   chunks,
   producerId,
@@ -107,27 +147,11 @@ export async function appendSessionChunkBatch({
   producerSeq: number;
 }): Promise<void> {
   if (chunks.length === 0) {
-    return;
+    return Promise.resolve();
   }
-
-  const body = JSON.stringify(chunks.map((c) => sanitizeChunkForStorage(c)));
-  const response = await fetch(sessionStreamUrl(sessionId), {
-    method: "POST",
-    headers: {
-      ...durableStreamHeaders(),
-      "Content-Type": JSON_CONTENT_TYPE,
-      "Producer-Id": producerId,
-      "Producer-Epoch": producerEpoch.toString(),
-      "Producer-Seq": producerSeq.toString(),
-    },
-    body,
-  });
-
-  if (response.ok || response.status === 204) {
-    return;
-  }
-
-  throw new Error(
-    `Failed to append session chunk batch: ${response.status} ${response.statusText}`
+  return appendStreamEvents(
+    sessionStreamUrl(sessionId),
+    JSON.stringify(chunks.map((c) => sanitizeChunkForStorage(c))),
+    producerHeaders(producerId, producerEpoch, producerSeq)
   );
 }
