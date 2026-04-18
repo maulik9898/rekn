@@ -14,5 +14,12 @@ export default defineConfig({
   },
   server: {
     port: 3001,
+    allowedHosts: ["3001.home.maulik.tech"],
+    proxy: {
+      "/ds": {
+        target: "http://127.0.0.1:4437",
+        rewrite: (path) => path.slice(3),
+      },
+    },
   },
 });

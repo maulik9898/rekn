@@ -10,10 +10,12 @@ import {
   Outlet,
 } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
-import { useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
+import { getOrCreateActorId } from "@/lib/actor-id";
+import { SessionStatusProvider } from "@/lib/session-status";
 import { link, type orpc } from "@/utils/orpc";
 
 import "../index.css";
@@ -50,6 +52,8 @@ function RootComponent() {
   );
   useState(() => createTanstackQueryUtils(client));
 
+  const actorId = useMemo(getOrCreateActorId, []);
+
   return (
     <>
       <HeadContent />
@@ -59,9 +63,13 @@ function RootComponent() {
         disableTransitionOnChange
         storageKey="vite-ui-theme"
       >
-        <div className="flex h-svh">
-          <Outlet />
-        </div>
+        <Suspense fallback={null}>
+          <SessionStatusProvider actorId={actorId}>
+            <div className="flex h-svh">
+              <Outlet />
+            </div>
+          </SessionStatusProvider>
+        </Suspense>
         <Toaster richColors />
       </ThemeProvider>
       <TanStackRouterDevtools position="bottom-left" />

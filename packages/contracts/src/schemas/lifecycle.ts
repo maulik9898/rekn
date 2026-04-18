@@ -34,10 +34,8 @@ export type EnsureLifecycleStreamResponse = z.infer<
   typeof EnsureLifecycleStreamResponseSchema
 >;
 
-const SESSION_STATUS_BATCH_LIMIT = 100;
-
 export const GetSessionStatusesInputSchema = z.object({
-  sessionIds: z.array(z.string().min(1)).min(1).max(SESSION_STATUS_BATCH_LIMIT),
+  sessionIds: z.array(z.string().min(1)).min(1),
 });
 export type GetSessionStatusesInput = z.infer<
   typeof GetSessionStatusesInputSchema

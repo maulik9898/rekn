@@ -1,5 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
+import { evictSessionCache } from "@/lib/session-cache";
+
 const STORAGE_KEY = "rekn.sessionHistory";
 
 interface SessionEntry {
@@ -24,8 +26,18 @@ function getServerSnapshot(): SessionEntry[] {
 }
 
 let cachedSnapshot = getSnapshot();
+const listeners = new Set<() => void>();
+
+function notifyAll() {
+  for (const l of listeners) {
+    l();
+  }
+}
 
 function subscribe(callback: () => void): () => void {
+  // `storage` event only fires in *other* tabs — local writes must notify
+  // this tab's subscribers manually via `listeners`.
+  listeners.add(callback);
   const handler = (event: StorageEvent) => {
     if (event.key === STORAGE_KEY) {
       cachedSnapshot = getSnapshot();
@@ -33,12 +45,16 @@ function subscribe(callback: () => void): () => void {
     }
   };
   window.addEventListener("storage", handler);
-  return () => window.removeEventListener("storage", handler);
+  return () => {
+    listeners.delete(callback);
+    window.removeEventListener("storage", handler);
+  };
 }
 
 function persist(entries: SessionEntry[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
   cachedSnapshot = entries;
+  notifyAll();
 }
 
 export function useSessionHistory() {
@@ -50,14 +66,17 @@ export function useSessionHistory() {
 
   const visit = useCallback((sessionId: string) => {
     const current = getSnapshot();
-    const filtered = current.filter((s) => s.id !== sessionId);
-    const updated = [{ id: sessionId, lastVisited: Date.now() }, ...filtered];
+    if (current.some((s) => s.id === sessionId)) {
+      return;
+    }
+    const updated = [{ id: sessionId, lastVisited: Date.now() }, ...current];
     persist(updated);
   }, []);
 
   const remove = useCallback((sessionId: string) => {
     const current = getSnapshot();
     persist(current.filter((s) => s.id !== sessionId));
+    evictSessionCache(sessionId);
   }, []);
 
   return { sessions, visit, remove };
