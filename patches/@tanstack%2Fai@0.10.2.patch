@@ -1,0 +1,49 @@
+diff --git a/dist/esm/activities/chat/tools/tool-calls.js b/dist/esm/activities/chat/tools/tool-calls.js
+index 83ea212fab6dc823bd666852afd23e2f5d10d86f..9675d7a62dd469767241f58d24fc6e9aebb67778 100644
+--- a/dist/esm/activities/chat/tools/tool-calls.js
++++ b/dist/esm/activities/chat/tools/tool-calls.js
+@@ -148,17 +148,26 @@ class ToolCallManager {
+   }
+ }
+ async function* executeWithEventPolling(executionPromise, pendingEvents) {
+-  const state = { done: false, result: void 0 };
+-  const executionWithFlag = executionPromise.then((r) => {
+-    state.done = true;
+-    state.result = r;
+-    return r;
+-  });
++  // Patch (local): previously this function re-raced `executionPromise` against a
++  // fresh setTimeout every 10ms. Promise.race attaches a PromiseReaction to every
++  // input each call; when `executionPromise` is long-lived (e.g. a Restate ctx.run
++  // that suspends for minutes), reactions accumulated at ~100/sec per active call
++  // and retained the whole continuation graph -> multi-GB heap growth + OOM.
++  // Fix: attach handlers to `executionPromise` ONCE and poll with a plain sleep.
++  const state = { done: false, result: void 0, error: void 0, errored: false };
++  executionPromise.then(
++    (r) => {
++      state.done = true;
++      state.result = r;
++    },
++    (e) => {
++      state.done = true;
++      state.errored = true;
++      state.error = e;
++    }
++  );
+   while (!state.done) {
+-    await Promise.race([
+-      executionWithFlag,
+-      new Promise((resolve) => setTimeout(resolve, 10))
+-    ]);
++    await new Promise((resolve) => setTimeout(resolve, 10));
+     while (pendingEvents.length > 0) {
+       yield pendingEvents.shift();
+     }
+@@ -166,6 +175,7 @@ async function* executeWithEventPolling(executionPromise, pendingEvents) {
+   while (pendingEvents.length > 0) {
+     yield pendingEvents.shift();
+   }
++  if (state.errored) throw state.error;
+   return state.result;
+ }
+ async function applyBeforeToolCallDecision(toolCall, tool, input, toolName, middlewareHooks, results) {

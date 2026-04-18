@@ -6,6 +6,36 @@
       "sourceType": "github",
       "computedHash": "81af098a4ce6f0e323c1bd02b8e79df3bbaed57cbf1c4060f58ddc95de5545a1"
     },
+    "inngest-durable-functions": {
+      "source": "inngest/inngest-skills",
+      "sourceType": "github",
+      "computedHash": "41bb4227cae8585e3678041f0e898c65a4c48ca841dc5099cfdd741586301bfa"
+    },
+    "inngest-events": {
+      "source": "inngest/inngest-skills",
+      "sourceType": "github",
+      "computedHash": "4200e01340c04ea17efc929dfc829481ac986598599fdf99ea5c4209890dba81"
+    },
+    "inngest-flow-control": {
+      "source": "inngest/inngest-skills",
+      "sourceType": "github",
+      "computedHash": "740354a5b02936c86721364234f4dc00b0a1b6bbf0c3a357748770b2691dbe1c"
+    },
+    "inngest-middleware": {
+      "source": "inngest/inngest-skills",
+      "sourceType": "github",
+      "computedHash": "7a6c3c9020193f1ef62d3ff4f0e5bb7ca75388b316db67c4c893da6b66813d66"
+    },
+    "inngest-setup": {
+      "source": "inngest/inngest-skills",
+      "sourceType": "github",
+      "computedHash": "c0cbfdeb5372951c37c3b0a7b047d510b8d80f583d832c9dcc3cc64634ccadec"
+    },
+    "inngest-steps": {
+      "source": "inngest/inngest-skills",
+      "sourceType": "github",
+      "computedHash": "70a5c25b8c6c99a7dd63f23377d70fd75e2211425da659996b6e2f7eeed08554"
+    },
     "restatedev": {
       "source": "docs.restate.dev",
       "sourceType": "well-known",

@@ -49,3 +49,9 @@ coverage
 .cache
 tmp
 temp
+
+# Heap snapshots from --heap-prof / SIGUSR2 dumps
+*.heapsnapshot
+
+# Local runtime data (durable-streams storage, etc.)
+apps/server/data/

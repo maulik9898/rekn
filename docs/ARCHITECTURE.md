@@ -543,5 +543,10 @@ Who can create/steer/queue/cancel agents. Multi-tenant isolation. Stream access 
 ### Framework Integration
 - [Restate — Encore Integration Guide](https://docs.restate.dev/guides/encore) — Bridge pattern: hosting Restate handlers inside another framework via `createEndpointHandler()`, raw endpoint adapter, HTTP/1.1 registration, typed client generation with `encore-restate-gen`
 
+### Inngest (Agent Patterns)
+- [Inngest — Agent Tool Loops](https://www.inngest.com/docs/ai-patterns/agent-tool-loops) — ReAct loop with step-level durability: each LLM call and tool execution wrapped in `step.run()` for checkpointing, parallel tools via `Promise.all` with indexed step IDs, token budgeting, stuck-loop detection
+- [Inngest — Sub-Agent Delegation](https://www.inngest.com/docs/ai-patterns/sub-agent-delegation) — Sync delegation via `step.invoke()` (parent blocks, child returns result), async via `step.sendEvent()` (fire-and-forget with event-based callback), sub-agents as isolated functions with own context windows
+- [Inngest — Three Patterns for Agentic Systems](https://www.inngest.com/blog/three-patterns-you-need-for-agentic-systems) — Sync ("do this and wait"), Async ("go do this, report back"), Scheduled ("do this later") — three delegation primitives every production agent system needs. Let the model choose the pattern via tool descriptions rather than building routing logic.
+
 ### Community Discussion
 - [Hacker News — Restate Discussion](https://news.ycombinator.com/item?id=40660251) — Community sentiment, comparisons to Temporal and Durable Objects
