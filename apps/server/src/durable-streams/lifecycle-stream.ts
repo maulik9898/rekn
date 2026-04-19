@@ -1,48 +1,41 @@
-import {
-  appendStreamEvents,
-  buildDurableStreamUrl,
-  ensureStream,
-} from "./session-stream";
+import { DurableStream } from "@durable-streams/client";
 
-// Per-actor lifecycle stream. Carries State Protocol change events describing
-// session status transitions (running / idle / error). TTL is extended on
-// every write so active users never lose their stream.
+import {
+  buildDurableStreamUrl,
+  durableStreamHeaders,
+  ensureStream,
+  STREAM_BACKOFF,
+} from "./transport";
+
 const LIFECYCLE_STREAM_TTL_SECONDS = "3600";
 
-export function buildLifecycleStreamPath(actorId: string): string {
-  return `lifecycle/${actorId}`;
-}
-
-function lifecycleStreamUrl(actorId: string): string {
-  return buildDurableStreamUrl(buildLifecycleStreamPath(actorId));
-}
-
-function lifecycleHeaders(): Record<string, string> {
-  return { "Stream-TTL": LIFECYCLE_STREAM_TTL_SECONDS };
-}
-
-export function ensureLifecycleStream(actorId: string): Promise<void> {
-  return ensureStream(lifecycleStreamUrl(actorId), lifecycleHeaders());
-}
+export const buildLifecycleStreamPath = (actorId: string): string =>
+  `lifecycle/${actorId}`;
 
 /**
- * Lifecycle events skip the idempotent-producer envelope on purpose: the
- * durable-streams server only tracks `lastSeq` per producer in memory. After
- * a restart / TTL expiry, Restate's journal still returns the prior `ctx.run`
- * result, so the next write would fire with seq=1 against a fresh producer
- * slot and trip a `sequence_gap` 409. Since each event carries a deterministic
- * `txid` (from `ctx.rand.uuidv4()`) and uses `upsert`, duplicates are harmless.
+ * `batching: false` because each lifecycle write is one event in its own
+ * `ctx.run` — producer envelope would silently lose data here (issue 004).
+ * Idempotency comes from a deterministic txid + upsert in the event payload.
  */
-export function appendLifecycleEvent({
+const lifecycleHandle = (actorId: string): DurableStream =>
+  new DurableStream({
+    url: buildDurableStreamUrl(buildLifecycleStreamPath(actorId)),
+    contentType: "application/json",
+    headers: {
+      ...durableStreamHeaders(),
+      "Stream-TTL": LIFECYCLE_STREAM_TTL_SECONDS,
+    },
+    batching: false,
+    backoffOptions: STREAM_BACKOFF,
+  });
+
+export const ensureLifecycleStream = (actorId: string): Promise<void> =>
+  ensureStream(lifecycleHandle(actorId));
+
+export const appendLifecycleEvent = ({
   actorId,
   event,
 }: {
   actorId: string;
   event: unknown;
-}): Promise<void> {
-  return appendStreamEvents(
-    lifecycleStreamUrl(actorId),
-    `[${JSON.stringify(event)}]`,
-    lifecycleHeaders()
-  );
-}
+}): Promise<void> => lifecycleHandle(actorId).append(JSON.stringify(event));

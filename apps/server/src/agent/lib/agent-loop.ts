@@ -67,26 +67,18 @@ export async function createAgentLoop(
     fallbackMessageId: ctx.rand.uuidv4(),
   });
 
-  const publisher = createChunkPublisher(sessionId, sessionId, turnEpoch);
+  const publisher = createChunkPublisher(sessionId, turnEpoch);
 
   const publishSnapshot = async (msgs: UIMessage[]) => {
-    publisher.push({
+    await publisher.push({
       type: "MESSAGES_SNAPSHOT",
       messages: msgs,
     } as TanStackChunk);
     await publisher.flush();
   };
 
-  // Seed snapshot so late-joining clients can catch up
-  await publishSnapshot(messages);
-
-  for (const chunk of toMessageEchoChunks(latestUserMessage)) {
-    publisher.push(chunk);
-  }
-  await publisher.flush();
-
   const publishTurnStatus = async (status: TurnStatusEvent["status"]) => {
-    publisher.push({
+    await publisher.push({
       type: "CUSTOM",
       timestamp: Date.now(),
       name: TURN_STATUS_EVENT,
@@ -95,36 +87,49 @@ export async function createAgentLoop(
     await publisher.flush();
   };
 
-  await publishTurnStatus("started");
+  try {
+    // Seed snapshot so late-joining clients can catch up
+    await publishSnapshot(messages);
 
-  const processor = new StreamProcessor({ initialMessages: messages });
-  const responseStream = chat({
-    adapter,
-    agentLoopStrategy,
-    systemPrompts,
-    messages: convertMessagesToModelMessages(messages) as never,
-    modelOptions,
-    tools,
-  });
-
-  for await (const chunk of responseStream) {
-    processor.processChunk(chunk);
-    await publisher.pushAndMaybeFlush(chunk);
-
-    if (SNAPSHOT_EVENT_TYPES.has(chunk.type)) {
-      await publishSnapshot(processor.getMessages());
+    for (const chunk of toMessageEchoChunks(latestUserMessage)) {
+      await publisher.push(chunk);
     }
+    await publisher.flush();
+
+    await publishTurnStatus("started");
+
+    const processor = new StreamProcessor({ initialMessages: messages });
+    const responseStream = chat({
+      adapter,
+      agentLoopStrategy,
+      systemPrompts,
+      messages: convertMessagesToModelMessages(messages) as never,
+      modelOptions,
+      tools,
+    });
+
+    for await (const chunk of responseStream) {
+      processor.processChunk(chunk);
+      await publisher.push(chunk);
+
+      if (SNAPSHOT_EVENT_TYPES.has(chunk.type)) {
+        await publishSnapshot(processor.getMessages());
+      }
+    }
+
+    await publishTurnStatus("finished");
+
+    const finalMessages = processor.getMessages();
+    await publishSnapshot(finalMessages);
+    await publisher.flush();
+
+    const lastAssistant = finalMessages
+      .filter((m) => m.role === "assistant")
+      .at(-1);
+
+    return { finalMessages, lastAssistant };
+  } finally {
+    // detach() swallows flush errors; the flush above is the real guarantee.
+    await publisher.detach();
   }
-  await publisher.flush();
-
-  await publishTurnStatus("finished");
-
-  const finalMessages = processor.getMessages();
-  await publishSnapshot(finalMessages);
-
-  const lastAssistant = finalMessages
-    .filter((m) => m.role === "assistant")
-    .at(-1);
-
-  return { finalMessages, lastAssistant };
 }

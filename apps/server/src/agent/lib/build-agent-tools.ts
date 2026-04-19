@@ -58,7 +58,7 @@ function wrapTool(
         }
         logger.warn(
           { err: error, tool: stepPrefix, callIndex },
-          "[leak-probe] caught non-RestateError in tool wrapper"
+          "caught non-RestateError in tool wrapper"
         );
         return errorPayload(
           error instanceof Error ? error.message : String(error)

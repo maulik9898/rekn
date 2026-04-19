@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import v8 from "node:v8";
 
 import fastifyCors from "@fastify/cors";
 import { LoggingHandlerPlugin } from "@orpc/experimental-pino";
@@ -143,26 +142,6 @@ fastify.route({
 
 fastify.get("/", () => {
   return "OK";
-});
-
-// Temporary probe — strip once the OOM investigation is closed.
-fastify.get("/debug/memory", () => {
-  const m = process.memoryUsage();
-  const mb = (n: number) => Math.round(n / 1024 / 1024);
-  return {
-    heapUsed_mb: mb(m.heapUsed),
-    heapTotal_mb: mb(m.heapTotal),
-    rss_mb: mb(m.rss),
-    external_mb: mb(m.external),
-    arrayBuffers_mb: mb(m.arrayBuffers),
-  };
-});
-
-// Temporary — strip once the OOM investigation is closed.
-// `kill -USR2 <pid>` to capture a heap snapshot on demand.
-process.on("SIGUSR2", () => {
-  const path = v8.writeHeapSnapshot();
-  logger.info({ path }, "heap snapshot written");
 });
 
 fastify.listen({ port: env.PORT, host: env.HOST }, (err) => {

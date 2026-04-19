@@ -2,7 +2,7 @@ import { ActorIdSchema } from "@rekn/contracts";
 import type { FastifyInstance } from "fastify";
 
 import { buildLifecycleStreamPath } from "../durable-streams/lifecycle-stream";
-import { buildDurableStreamUrl } from "../durable-streams/session-stream";
+import { buildDurableStreamUrl } from "../durable-streams/transport";
 import { proxyDurableStream } from "./_durable-stream-proxy";
 
 export function registerLifecycleStreamRoutes(fastify: FastifyInstance) {

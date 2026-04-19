@@ -3,10 +3,10 @@ import { env } from "@rekn/env/server";
 import type { FastifyInstance } from "fastify";
 
 import {
-  buildDurableStreamUrl,
   buildSessionStreamPath,
   ensureSessionStream,
 } from "../durable-streams/session-stream";
+import { buildDurableStreamUrl } from "../durable-streams/transport";
 import { proxyDurableStream } from "./_durable-stream-proxy";
 
 export function registerAgentSessionStreamRoutes(fastify: FastifyInstance) {

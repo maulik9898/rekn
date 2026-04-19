@@ -1,13 +1,13 @@
-import type { TanStackChunk } from "@durable-streams/tanstack-ai-transport";
+import { IdempotentProducer } from "@durable-streams/client";
+import {
+  sanitizeChunkForStorage,
+  type TanStackChunk,
+} from "@durable-streams/tanstack-ai-transport";
 
-import { appendSessionChunkBatch } from "../../durable-streams/session-stream";
+import { sessionStreamHandle } from "../../durable-streams/session-stream";
 
-/**
- * AG-UI event types that represent natural streaming boundaries.
- * Flushing at these points ensures clients see complete text blocks
- * and tool calls without waiting for the entire turn to finish.
- */
-export const FLUSH_EVENT_TYPES = new Set([
+/** AG-UI types where we flush so clients see complete blocks promptly. */
+const FLUSH_BOUNDARIES = new Set([
   "RUN_STARTED",
   "RUN_FINISHED",
   "TEXT_MESSAGE_END",
@@ -16,39 +16,37 @@ export const FLUSH_EVENT_TYPES = new Set([
   "CUSTOM",
 ]);
 
-export function createChunkPublisher(
-  sessionId: string,
-  producerId: string,
-  producerEpoch: number
-) {
-  let seq = 0;
-  let buffer: TanStackChunk[] = [];
-
-  const flush = async () => {
-    if (buffer.length === 0) {
-      return;
+export function createChunkPublisher(sessionId: string, turnEpoch: number) {
+  let error: Error | null = null;
+  const producer = new IdempotentProducer(
+    sessionStreamHandle(sessionId),
+    sessionId,
+    {
+      epoch: turnEpoch,
+      autoClaim: true,
+      onError: (err) => {
+        error ??= err;
+      },
     }
-    const batch = buffer;
-    buffer = [];
-    await appendSessionChunkBatch({
-      sessionId,
-      chunks: batch,
-      producerId,
-      producerEpoch,
-      producerSeq: seq++,
-    });
+  );
+
+  // append() is fire-and-forget; producer.flush() doesn't propagate worker
+  // errors. Latch + rethrow on flush so callers can observe write failures.
+  const flush = async (): Promise<void> => {
+    await producer.flush();
+    if (error) {
+      throw error;
+    }
   };
 
   return {
-    push(chunk: TanStackChunk) {
-      buffer.push(chunk);
-    },
-    flush,
-    async pushAndMaybeFlush(chunk: TanStackChunk) {
-      buffer.push(chunk);
-      if (FLUSH_EVENT_TYPES.has(chunk.type)) {
+    push: async (chunk: TanStackChunk): Promise<void> => {
+      producer.append(JSON.stringify(sanitizeChunkForStorage(chunk)));
+      if (FLUSH_BOUNDARIES.has(chunk.type)) {
         await flush();
       }
     },
+    flush,
+    detach: (): Promise<void> => producer.detach(),
   };
 }

@@ -2,7 +2,7 @@ import { pipeline, Readable } from "node:stream";
 
 import type { FastifyReply, FastifyRequest } from "fastify";
 
-import { durableStreamHeaders } from "../durable-streams/session-stream";
+import { durableStreamHeaders } from "../durable-streams/transport";
 
 export const DURABLE_STREAM_EXPOSED_HEADERS = [
   "Stream-Next-Offset",
