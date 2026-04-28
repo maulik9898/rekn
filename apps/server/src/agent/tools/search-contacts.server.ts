@@ -1,7 +1,5 @@
 import { searchContactsDef } from "@rekn/contracts/tools";
 
-import { simulateLatency } from "./simulate-latency";
-
 const DUMMY_CONTACTS = [
   { name: "Alice Johnson", email: "alice@example.com", phone: "+1-555-0101" },
   { name: "Bob Smith", email: "bob@example.com", phone: "+1-555-0102" },
@@ -10,8 +8,7 @@ const DUMMY_CONTACTS = [
   { name: "Ethan Brown", email: "ethan@example.com", phone: "+1-555-0105" },
 ];
 
-export const searchContactsServer = searchContactsDef.server(async (args) => {
-  await simulateLatency();
+export const searchContactsServer = searchContactsDef.server((args) => {
   const q = args.query.toLowerCase();
   const contacts = DUMMY_CONTACTS.filter(
     (c) => c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q)

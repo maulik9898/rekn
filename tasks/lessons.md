@@ -1,5 +1,6 @@
 # Lessons
 
+- For architecture or contract boundary changes, discuss the target shape before editing. Even small schema moves can affect API semantics and should be agreed first.
 - Keep AI agent definitions decoupled from Restate by passing small capability interfaces, such as `AgentRuntime`, instead of infrastructure contexts.
 - Put model creation behind a helper so Restate handlers orchestrate work without owning provider/model construction.
 - Use `URL` primitives for URL construction instead of string concatenation, especially for service base URLs that may or may not include a trailing slash.
@@ -9,3 +10,27 @@
 - Do not use `stream-seq` as a per-turn counter on a long-lived session stream. It is a global monotonic writer coordination header and will reject lower values after older data exists.
 - When validating exploratory architecture docs, separate "does this match the current POC runtime" from "is this target design viable." Current-code mismatch is useful context, not automatically a blocker.
 - When switching provider SDKs, normalize custom base URLs to the new SDK's expected root. A base URL that worked for one SDK may already include `/v1`, while another SDK appends `/v1/messages` itself.
+- In early product architecture, keep the current working identity model explicit. Do not over-introduce future thread/session/run splits when the intended v1 is simply `threadId = sessionId` with a separate nullable `sandboxId`.
+- Use host to represent where a thread lives (`local` or `cloud`) and workspace/sandbox attachment to represent whether execution is available. Do not invent `host: "none"` just to model plain chat.
+- Do not couple “local” to one transport. The same shared local APIs can be mounted over Electron MessagePort for same-machine desktop use and over HTTP when a CLI/local host needs network reachability.
+- Never persist third-party stream processor output into Restate state until volatile fields are normalized. `StreamProcessor` adds `new Date()` `createdAt` values, which causes replay mismatches unless stripped or replaced with deterministic `ctx.date` values.
+- For Restate pub/sub fanout from a VO, use stable idempotency keys and await each external pubsub publish if event order matters. Fire-and-forget publishes can reorder AG-UI chunks even when the VO state path is otherwise correct.
+- For AG-UI tool-call-only assistant turns, normalize `TOOL_CALL_START.parentMessageId` before `StreamProcessor.processChunk()`. If TanStack synthesizes the parent assistant message id itself, it can generate a different id on replay and poison the Restate journal.
+- After changing Restate handler replay behavior, re-register the deployment and treat already-failing invocations separately. Old journal entries may remain unreplayable and require an explicit kill plus VO state recovery.
+- Do not rely on the live `useChat` stream as the final correctness source. On terminal AG-UI events, refetch the Restate VO snapshot and replace chat messages so missed or stale tool outputs are repaired from durable state.
+- When provider chunks are buffered durably before live fanout, coalesce consecutive `TEXT_MESSAGE_CONTENT` chunks before Restate pub/sub publish. Token-by-token replay adds latency without providing true provider-time streaming.
+- Restate pub/sub `pull` invocations are long-poll subscriptions; `suspended` pull rows and periodic 408 timeouts are expected while browser tabs are connected. Do not treat them as failed sessions unless they enter `backing-off`.
+- For raw oRPC event-iterator streams, preserve event metadata on the client. Store `getEventMeta(chunk).id` as the latest stream offset before yielding to UI state so reconnects do not replay already-applied AG-UI chunks.
+- Do not treat every AG-UI `RUN_FINISHED` as an application turn boundary. Tool loops can finish several model runs in one turn; use the app-level terminal `CUSTOM` status for final snapshot repair.
+- If the UI renders tool calls from `tool-call.output`, also handle explicit `tool-result` parts as a render fallback. Live stream reducers may expose the result part before the paired tool-call output is reflected.
+- Do not persist live stream offsets to Restate state on every AG-UI chunk. Offset state writes can interleave with tool `ctx.run(...)` calls under subagent traffic and create journal mismatches; keep them local and persist at deterministic turn boundaries.
+- If a hook stores per-session messages on unmount, it must also read that cache on remount. Otherwise React Query can briefly hydrate from a stale snapshot while the live subscription resumes from a newer offset.
+- For completed committed sessions, do not resume pub/sub from a historical offset. Render the VO snapshot and subscribe from the tail so retained `TOOL_CALL_*` events cannot briefly replay running cards over committed state.
+- Coalesce `TOOL_CALL_ARGS` deltas the same way as `TEXT_MESSAGE_CONTENT` before live fanout. The UI only needs the latest full argument payload, and intermediate argument fragments amplify flicker under large `createSubagent` calls.
+- For active sessions, persist `activeRun.draftOffset` atomically with `activeRun.draftMessages`. The frontend should render that draft as the base state and resume pub/sub from that exact offset, not from a session-level terminal offset.
+- If a hook becomes hard to reason about, split by responsibility, not by arbitrary file movement: public facade, chat/connection coordinator, and pure snapshot-offset policy helpers.
+- Keep frontend chat cache out of correctness decisions. Cached messages may warm-start an empty snapshot, but stream resume offsets should come from the authoritative snapshot/draft state, not browser cache.
+- If token-level text streaming is not a product requirement, do not publish assistant `TEXT_MESSAGE_*` chunks to the live UI stream. Keep text in VO draft/final snapshots and reserve pub/sub for user echo, tools, run lifecycle, and status.
+- Do not replace Restate's pub/sub object implementation just to hide expected idle `pull` 408s unless explicitly requested. Prefer quiet retry handling in the UI/client path when the package behavior is acceptable.
+- Do not publish custom progress events emitted inside `ctx.run`-wrapped tool execution to Restate-journaled pub/sub. On replay, `ctx.run` returns the cached result and those inner progress events will not re-emit, shifting later sends.
+- Do not drop AG-UI `RUN_STARTED` or `RUN_FINISHED` from live fanout. TanStack `useChat` uses run lifecycle events to clear request-local loading when a turn has no normal text-message end.

@@ -1,9 +1,6 @@
 import { getWeatherDef } from "@rekn/contracts/tools";
 
-import { simulateLatency } from "./simulate-latency";
-
-export const getWeatherServer = getWeatherDef.server(async (args) => {
-  await simulateLatency();
+export const getWeatherServer = getWeatherDef.server((args) => {
   return {
     city: args.city,
     condition: "sunny",

@@ -1,52 +1,26 @@
-import { IdempotentProducer } from "@durable-streams/client";
-import {
-  sanitizeChunkForStorage,
-  type TanStackChunk,
-} from "@durable-streams/tanstack-ai-transport";
+import { createPubsubPublisher } from "@restatedev/pubsub";
+import type * as restate from "@restatedev/restate-sdk";
+import type { StreamChunk } from "@tanstack/ai";
 
-import { sessionStreamHandle } from "../../durable-streams/session-stream";
+import { agentSessionTopic, REALTIME_PUBSUB } from "../../realtime/topics";
 
-/** AG-UI types where we flush so clients see complete blocks promptly. */
-const FLUSH_BOUNDARIES = new Set([
-  "RUN_STARTED",
-  "RUN_FINISHED",
-  "TEXT_MESSAGE_END",
-  "TOOL_CALL_END",
-  "STEP_FINISHED",
-  "CUSTOM",
-]);
+const publishRealtime = createPubsubPublisher(REALTIME_PUBSUB.name);
 
-export function createChunkPublisher(sessionId: string, turnEpoch: number) {
-  let error: Error | null = null;
-  const producer = new IdempotentProducer(
-    sessionStreamHandle(sessionId),
-    sessionId,
-    {
-      epoch: turnEpoch,
-      autoClaim: true,
-      onError: (err) => {
-        error ??= err;
-      },
-    }
-  );
-
-  // append() is fire-and-forget; producer.flush() doesn't propagate worker
-  // errors. Latch + rethrow on flush so callers can observe write failures.
-  const flush = async (): Promise<void> => {
-    await producer.flush();
-    if (error) {
-      throw error;
-    }
-  };
+export function createChunkPublisher(
+  ctx: restate.ObjectContext<restate.TypedState>,
+  sessionId: string,
+  startingOffset = 0,
+  onOffset?: (offset: number) => void
+) {
+  let offset = startingOffset;
+  const topic = agentSessionTopic(sessionId);
 
   return {
-    push: async (chunk: TanStackChunk): Promise<void> => {
-      producer.append(JSON.stringify(sanitizeChunkForStorage(chunk)));
-      if (FLUSH_BOUNDARIES.has(chunk.type)) {
-        await flush();
-      }
+    push: (chunk: StreamChunk): number => {
+      publishRealtime(ctx, topic, chunk);
+      offset += 1;
+      onOffset?.(offset);
+      return offset;
     },
-    flush,
-    detach: (): Promise<void> => producer.detach(),
   };
 }

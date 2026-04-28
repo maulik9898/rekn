@@ -1,17 +1,12 @@
 import type { SessionStatus } from "@rekn/contracts";
-import { env } from "@rekn/env/web";
-import {
-  type QueryClient,
-  useQueryClient,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, use, useEffect, useMemo } from "react";
 
-import { client, orpc } from "@/utils/orpc";
+import { client } from "@/utils/orpc";
 
-import { subscribeToLifecycleStream } from "./lifecycle-stream";
 import { SessionStatusLoader } from "./loader";
-import { sessionStatusQueryKey } from "./query-key";
+import { subscribeToORPCLifecycleStream } from "./orpc-lifecycle-stream";
+import { SESSION_STATUS_QUERY_ROOT, sessionStatusQueryKey } from "./query-key";
 
 const SessionStatusLoaderContext = createContext<SessionStatusLoader | null>(
   null
@@ -24,40 +19,24 @@ export function SessionStatusProvider({
   actorId: string;
   children: ReactNode;
 }) {
-  // Idempotently create the per-actor stream before we subscribe. Without this
-  // the first SSE connect can race the first turn's emit and 404.
-  useSuspenseQuery({
-    ...orpc.ensureLifecycleStream.queryOptions({ input: { actorId } }),
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-
   const loader = useMemo(() => new SessionStatusLoader(client), []);
   const queryClient = useQueryClient();
 
   useEffect(() => {
     const controller = new AbortController();
-    const url = buildLifecycleUrl(actorId);
-    let dispose: (() => void) | null = null;
-
-    subscribeToLifecycleStream({
-      url,
+    const dispose = subscribeToORPCLifecycleStream({
       signal: controller.signal,
+      subscribe: (offset, signal) =>
+        client.subscribeLifecycleStream({ actorId, offset }, { signal }),
+      onBeforeRetry: () =>
+        queryClient.invalidateQueries({
+          queryKey: [SESSION_STATUS_QUERY_ROOT],
+        }),
       onStatus: (status) => applyStatus(queryClient, status),
-    })
-      .then((cleanup) => {
-        if (controller.signal.aborted) {
-          cleanup();
-        } else {
-          dispose = cleanup;
-        }
-      })
-      .catch(() => {
-        // subscribeToLifecycleStream already logs non-abort failures.
-      });
-
+    });
     return () => {
       controller.abort();
-      dispose?.();
+      dispose();
     };
   }, [actorId, queryClient]);
 
@@ -85,13 +64,4 @@ function applyStatus(queryClient: QueryClient, incoming: SessionStatus): void {
     sessionStatusQueryKey(incoming.id),
     incoming
   );
-}
-
-function buildLifecycleUrl(actorId: string): string {
-  return new URL(
-    `api/actors/${encodeURIComponent(actorId)}/lifecycle-stream`,
-    env.VITE_SERVER_URL.endsWith("/")
-      ? env.VITE_SERVER_URL
-      : `${env.VITE_SERVER_URL}/`
-  ).toString();
 }

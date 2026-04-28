@@ -1,9 +1,6 @@
 import { createReminderDef } from "@rekn/contracts/tools";
 
-import { simulateLatency } from "./simulate-latency";
-
-export const createReminderServer = createReminderDef.server(async (args) => {
-  await simulateLatency();
+export const createReminderServer = createReminderDef.server((args) => {
   return {
     id: `rem-${crypto.randomUUID().slice(0, 8)}`,
     title: args.title,

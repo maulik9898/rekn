@@ -1,9 +1,6 @@
 import { getTimeDef } from "@rekn/contracts/tools";
 
-import { simulateLatency } from "./simulate-latency";
-
-export const getTimeServer = getTimeDef.server(async (args) => {
-  await simulateLatency();
+export const getTimeServer = getTimeDef.server((args) => {
   const now = new Date();
   const datetime = now.toLocaleString("en-US", {
     timeZone: args.timezone,

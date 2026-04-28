@@ -1,135 +1,127 @@
 import {
-  type TanStackChunk,
-  toMessageEchoChunks,
-} from "@durable-streams/tanstack-ai-transport";
-import { TURN_STATUS_EVENT, type TurnStatusEvent } from "@rekn/contracts";
-import type * as restate from "@restatedev/restate-sdk";
-import {
   type AgentLoopStrategy,
   chat,
   convertMessagesToModelMessages,
   type ServerTool,
+  type StreamChunk,
   StreamProcessor,
   type UIMessage,
   untilFinishReason,
 } from "@tanstack/ai";
+import { toStateMessages } from "./ag-ui/state";
 import type { MessageInput } from "./normalize-input";
 import { normalizeInput } from "./normalize-input";
-import { createChunkPublisher } from "./stream-publisher";
 import type { createTanstackDurableChatAdapter } from "./tanstack-durable-chat";
 
-// Workaround: @durable-streams/tanstack-ai-transport doesn't handle
-// TOOL_CALL_* events in applyChunksToMessages. Remove when upstream is fixed.
-const SNAPSHOT_EVENT_TYPES = new Set(["TOOL_CALL_END", "STEP_FINISHED"]);
+const DRAFT_UPDATE_EVENTS = new Set([
+  "RUN_ERROR",
+  "TOOL_CALL_START",
+  "TOOL_CALL_END",
+]);
 
-export interface AgentLoopConfig {
+function createToolParentIdStabilizer(turnEpoch: number) {
+  let currentRunId = "default";
+  let currentAssistantMessageId: string | undefined;
+
+  return (chunk: StreamChunk): StreamChunk => {
+    if (chunk.type === "RUN_STARTED") {
+      currentRunId = chunk.runId;
+      return chunk;
+    }
+
+    if (
+      chunk.type === "TEXT_MESSAGE_START" &&
+      (chunk.role === "assistant" || chunk.role === "tool")
+    ) {
+      currentAssistantMessageId = chunk.messageId;
+      return chunk;
+    }
+
+    if (chunk.type !== "TOOL_CALL_START" || chunk.parentMessageId) {
+      return chunk;
+    }
+
+    const parentMessageId =
+      currentAssistantMessageId ?? `assistant-${turnEpoch}-${currentRunId}`;
+    currentAssistantMessageId = parentMessageId;
+    return { ...chunk, parentMessageId };
+  };
+}
+
+interface AgentLoopConfig {
   adapter: ReturnType<typeof createTanstackDurableChatAdapter>;
   agentLoopStrategy?: AgentLoopStrategy;
-  // biome-ignore lint/suspicious/noExplicitAny: loop is state-agnostic, only uses ctx.key/ctx.rand/ctx.run
-  ctx: restate.ObjectContext<any>;
+  emitChunk: (chunk: StreamChunk) => Promise<void> | void;
   input: MessageInput;
   messages: UIMessage[];
   modelOptions?: Record<string, unknown>;
+  onDraftMessages: (messages: UIMessage[]) => Promise<void>;
   systemPrompts: string[];
   tools: ServerTool[];
   turnEpoch: number;
 }
 
-export interface AgentLoopResult {
+interface AgentLoopResult {
   finalMessages: UIMessage[];
   lastAssistant?: UIMessage;
 }
 
 /**
- * Stateless agent loop — receives messages + turnEpoch as inputs,
- * returns finalMessages as output. Does NOT read/write Restate K/V state.
+ * Stateless agent loop — receives messages as input and returns finalMessages.
+ * Does NOT read/write Restate K/V state.
  */
 export async function createAgentLoop(
   config: AgentLoopConfig
 ): Promise<AgentLoopResult> {
   const {
-    ctx,
     input,
     tools,
     systemPrompts,
     adapter,
     agentLoopStrategy = untilFinishReason(["stop", "length"]),
+    emitChunk,
     modelOptions,
+    onDraftMessages,
     messages: currentMessages,
     turnEpoch,
   } = config;
 
-  const sessionId = ctx.key;
-
-  const { messages, latestUserMessage } = normalizeInput({
+  const { messages } = normalizeInput({
     input,
     currentMessages,
-    fallbackMessageId: ctx.rand.uuidv4(),
   });
 
-  const publisher = createChunkPublisher(sessionId, turnEpoch);
-
-  const publishSnapshot = async (msgs: UIMessage[]) => {
-    await publisher.push({
-      type: "MESSAGES_SNAPSHOT",
-      messages: msgs,
-    } as TanStackChunk);
-    await publisher.flush();
+  const persistDraft = async (processor: StreamProcessor): Promise<void> => {
+    await onDraftMessages(toStateMessages(processor.getMessages()));
   };
 
-  const publishTurnStatus = async (status: TurnStatusEvent["status"]) => {
-    await publisher.push({
-      type: "CUSTOM",
-      timestamp: Date.now(),
-      name: TURN_STATUS_EVENT,
-      value: { status } satisfies TurnStatusEvent,
-    } as TanStackChunk);
-    await publisher.flush();
-  };
+  const processor = new StreamProcessor({ initialMessages: messages });
+  const stabilizeToolParentId = createToolParentIdStabilizer(turnEpoch);
+  await persistDraft(processor);
 
-  try {
-    // Seed snapshot so late-joining clients can catch up
-    await publishSnapshot(messages);
+  const responseStream = chat({
+    adapter,
+    agentLoopStrategy,
+    systemPrompts,
+    messages: convertMessagesToModelMessages(messages) as never,
+    modelOptions,
+    tools,
+  });
 
-    for (const chunk of toMessageEchoChunks(latestUserMessage)) {
-      await publisher.push(chunk);
+  for await (const rawChunk of responseStream) {
+    const chunk = stabilizeToolParentId(rawChunk);
+    processor.processChunk(chunk);
+    await emitChunk(chunk);
+
+    if (DRAFT_UPDATE_EVENTS.has(chunk.type)) {
+      await persistDraft(processor);
     }
-    await publisher.flush();
-
-    await publishTurnStatus("started");
-
-    const processor = new StreamProcessor({ initialMessages: messages });
-    const responseStream = chat({
-      adapter,
-      agentLoopStrategy,
-      systemPrompts,
-      messages: convertMessagesToModelMessages(messages) as never,
-      modelOptions,
-      tools,
-    });
-
-    for await (const chunk of responseStream) {
-      processor.processChunk(chunk);
-      await publisher.push(chunk);
-
-      if (SNAPSHOT_EVENT_TYPES.has(chunk.type)) {
-        await publishSnapshot(processor.getMessages());
-      }
-    }
-
-    await publishTurnStatus("finished");
-
-    const finalMessages = processor.getMessages();
-    await publishSnapshot(finalMessages);
-    await publisher.flush();
-
-    const lastAssistant = finalMessages
-      .filter((m) => m.role === "assistant")
-      .at(-1);
-
-    return { finalMessages, lastAssistant };
-  } finally {
-    // detach() swallows flush errors; the flush above is the real guarantee.
-    await publisher.detach();
   }
+
+  const finalMessages = toStateMessages(processor.getMessages());
+  const lastAssistant = finalMessages
+    .filter((m) => m.role === "assistant")
+    .at(-1);
+
+  return { finalMessages, lastAssistant };
 }

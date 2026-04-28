@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const HealthCheckResponseSchema = z.literal("OK");
 
+export const StreamOffsetSchema = z.string().min(1);
+
 export const PrivateDataResponseSchema = z.object({
   message: z.string(),
   user: z

@@ -12,14 +12,10 @@ import { auth } from "@rekn/auth";
 import { env } from "@rekn/env/server";
 import Fastify from "fastify";
 
-import { startLocalDurableStreamServer } from "./durable-streams/local-server";
 import { createContext } from "./lib/context";
 import logger, { envToLogger } from "./lib/logger";
 import { createRestateServer } from "./restate/server";
 import { appRouter } from "./routers";
-import { DURABLE_STREAM_EXPOSED_HEADERS } from "./routes/_durable-stream-proxy";
-import { registerAgentSessionStreamRoutes } from "./routes/agent-session-stream";
-import { registerLifecycleStreamRoutes } from "./routes/lifecycle-stream";
 
 const baseCorsConfig = {
   origin: env.CORS_ORIGIN,
@@ -30,9 +26,6 @@ const baseCorsConfig = {
     "X-Requested-With",
     "X-Request-Id",
   ],
-  // Without exposing Durable Streams headers the browser can't advance
-  // past offset=-1 and long-polls in a tight loop.
-  exposedHeaders: [...DURABLE_STREAM_EXPOSED_HEADERS],
   credentials: true,
   maxAge: 86_400,
 };
@@ -101,11 +94,7 @@ const fastify = Fastify({
   },
 });
 
-await startLocalDurableStreamServer();
-
 fastify.register(fastifyCors, baseCorsConfig);
-registerAgentSessionStreamRoutes(fastify);
-registerLifecycleStreamRoutes(fastify);
 
 fastify.route({
   method: ["GET", "POST"],

@@ -1,15 +1,21 @@
 import type { RouterClient } from "@orpc/server";
-import type { SessionStatus } from "@rekn/contracts";
+import { ORPCError } from "@orpc/server";
+import type {
+  LifecycleStreamEvent,
+  SandboxConfig,
+  SessionStatus,
+} from "@rekn/contracts";
 import { env } from "@rekn/env/server";
 import { connect } from "@restatedev/restate-sdk-clients";
-import { ensureLifecycleStream } from "../durable-streams/lifecycle-stream";
+import type { StreamChunk } from "@tanstack/ai";
+import { agentSession, sandbox } from "@/restate/refs";
+import { extractText } from "../agent/lib/utils";
 import logger from "../lib/logger";
 import { protectedProcedure, publicProcedure } from "../middleware/procedure";
-import type { AgentSession } from "../restate/services/agent-session";
+import { pullRealtimeTopic } from "../realtime/pubsub";
+import { actorLifecycleTopic, agentSessionTopic } from "../realtime/topics";
 
 const restate = connect({ url: env.RESTATE_INGRESS_URL });
-
-const AGENT_SESSION = { name: "AgentSession" } as const;
 
 export const appRouter = {
   healthCheck: publicProcedure.healthCheck.handler(() => {
@@ -21,25 +27,61 @@ export const appRouter = {
       user: context.user,
     };
   }),
-  getAgentSessionHistory: publicProcedure.getAgentSessionHistory.handler(
+  getAgentSessionSnapshot: publicProcedure.getAgentSessionSnapshot.handler(
     async ({ input }) => {
-      const client = restate.objectClient<AgentSession>(
-        AGENT_SESSION,
-        input.sessionId
-      );
-      const messages = await client.getHistory();
+      return await agentSession.ingress(restate, input.sessionId).getSnapshot();
+    }
+  ),
+  subscribeAgentSessionStream:
+    publicProcedure.subscribeAgentSessionStream.handler(async function* ({
+      input,
+      lastEventId,
+      signal,
+    }) {
+      yield* pullRealtimeTopic<StreamChunk>({
+        restate,
+        topic: agentSessionTopic(input.sessionId),
+        offset: lastEventId ?? input.offset,
+        signal,
+      });
+    }),
+  createAgentSession: publicProcedure.createAgentSession.handler(
+    async ({ input }) => {
+      let sandboxId: string;
+      if (input.sandboxId) {
+        const existing = await sandbox
+          .ingress(restate, input.sandboxId)
+          .getConfig();
+        if (!existing) {
+          throw new ORPCError("SANDBOX_NOT_FOUND", {
+            message: `Sandbox ${input.sandboxId} is not configured.`,
+            status: 404,
+          });
+        }
+        sandboxId = input.sandboxId;
+      } else {
+        // biome-ignore lint/style/noNonNullAssertion: XOR refine guarantees sandboxConfig
+        const config: SandboxConfig = input.sandboxConfig!;
+        sandboxId = crypto.randomUUID();
+        await sandbox.ingress(restate, sandboxId).configure(config);
+      }
 
-      return {
-        sessionId: input.sessionId,
-        messages,
-      };
+      const sessionId = crypto.randomUUID();
+      await agentSession.ingressSend(restate, sessionId).message({
+        kind: "user",
+        sessionId,
+        actorId: input.actorId,
+        sandboxId,
+        content: extractText(input.firstMessage),
+        messageId: input.firstMessage.id,
+      });
+
+      return { sessionId, sandboxId };
     }
   ),
   sendAgentSessionMessage: publicProcedure.sendAgentSessionMessage.handler(
     async ({ input }) => {
-      await restate
-        .objectSendClient<AgentSession>(AGENT_SESSION, input.sessionId)
-        .message(input);
+      await agentSession.ingressSend(restate, input.sessionId).message(input);
 
       return {
         accepted: true as const,
@@ -47,18 +89,18 @@ export const appRouter = {
       };
     }
   ),
-  ensureLifecycleStream: publicProcedure.ensureLifecycleStream.handler(
-    async ({ input }) => {
-      await ensureLifecycleStream(input.actorId);
-      return { ok: true as const };
+  subscribeLifecycleStream: publicProcedure.subscribeLifecycleStream.handler(
+    async function* ({ input, lastEventId, signal }) {
+      yield* pullRealtimeTopic<LifecycleStreamEvent>({
+        restate,
+        topic: actorLifecycleTopic(input.actorId),
+        offset: lastEventId ?? input.offset,
+        signal,
+      });
     }
   ),
   getSessionStatuses: publicProcedure.getSessionStatuses.handler(
     async ({ input }) => {
-      // Shared handlers don't acquire the VO lock — fan-out reads run in
-      // parallel. A per-id failure (VO never messaged, ingress error) is
-      // mapped to `null` and filtered out so a single bad id can't fail
-      // the whole batch.
       const settled = await Promise.all(
         input.sessionIds.map((id) => readStatus(id))
       );
@@ -71,9 +113,7 @@ export const appRouter = {
 
 async function readStatus(id: string): Promise<SessionStatus | null> {
   try {
-    return await restate
-      .objectClient<AgentSession>(AGENT_SESSION, id)
-      .getStatus();
+    return await agentSession.ingress(restate, id).getStatus();
   } catch (err) {
     logger.warn(
       { sessionId: id, err },

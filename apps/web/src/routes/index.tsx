@@ -271,7 +271,7 @@ function StatusPill({
   active: boolean;
   connecting: boolean;
 }) {
-  if (connecting && !active) {
+  if (active && connecting) {
     return (
       <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground/50">
         <Loader2 className="size-2.5 animate-spin" />

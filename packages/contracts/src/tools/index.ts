@@ -5,3 +5,4 @@ export * from "./get-weather";
 export * from "./roll-dice";
 export * from "./search-contacts";
 export * from "./unit-convert";
+export * from "./workspace";

@@ -1,9 +1,6 @@
 import { rollDiceDef } from "@rekn/contracts/tools";
 
-import { simulateLatency } from "./simulate-latency";
-
-export const rollDiceServer = rollDiceDef.server(async (args) => {
-  await simulateLatency();
+export const rollDiceServer = rollDiceDef.server((args) => {
   const sides = args.sides ?? 6;
   const count = args.count ?? 1;
   const rolls = Array.from(

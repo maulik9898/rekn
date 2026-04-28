@@ -1,5 +1,6 @@
-import { createStateSchema } from "@durable-streams/state";
 import { z } from "zod";
+
+import { StreamOffsetSchema } from "./common";
 
 export const SessionStatusSchema = z.object({
   id: z.string(),
@@ -10,29 +11,39 @@ export const SessionStatusSchema = z.object({
 });
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 
-export const lifecycleSchema = createStateSchema({
-  sessions: {
-    schema: SessionStatusSchema,
-    type: "session",
-    primaryKey: "id",
-  },
-});
-
 export const ActorIdSchema = z.string().min(1).max(120);
 
-export const EnsureLifecycleStreamInputSchema = z.object({
+export const LifecycleStreamInputSchema = z.object({
   actorId: ActorIdSchema,
+  offset: StreamOffsetSchema.optional(),
 });
-export type EnsureLifecycleStreamInput = z.infer<
-  typeof EnsureLifecycleStreamInputSchema
->;
+export type LifecycleStreamInput = z.infer<typeof LifecycleStreamInputSchema>;
 
-export const EnsureLifecycleStreamResponseSchema = z.object({
-  ok: z.literal(true),
+export const LifecycleStreamEventSchema = z.object({
+  headers: z.object({
+    txid: z.string(),
+    operation: z.literal("upsert"),
+  }),
+  key: z.string(),
+  type: z.literal("session"),
+  value: SessionStatusSchema,
 });
-export type EnsureLifecycleStreamResponse = z.infer<
-  typeof EnsureLifecycleStreamResponseSchema
->;
+export type LifecycleStreamEvent = z.infer<typeof LifecycleStreamEventSchema>;
+
+export function createSessionLifecycleEvent({
+  status,
+  txid,
+}: {
+  status: SessionStatus;
+  txid: string;
+}): LifecycleStreamEvent {
+  return {
+    headers: { operation: "upsert", txid },
+    key: status.id,
+    type: "session",
+    value: status,
+  };
+}
 
 export const GetSessionStatusesInputSchema = z.object({
   sessionIds: z.array(z.string().min(1)).min(1),

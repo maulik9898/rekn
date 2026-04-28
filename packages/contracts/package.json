@@ -10,10 +10,8 @@
     "./tools": "./src/tools/index.ts"
   },
   "dependencies": {
-    "@durable-streams/state": "^0.2.5",
     "@orpc/contract": "catalog:",
     "@tanstack/ai": "^0.10.1",
-    "@tanstack/db": "^0.6.5",
     "zod": "catalog:"
   },
   "devDependencies": {

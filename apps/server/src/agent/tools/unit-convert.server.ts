@@ -1,7 +1,5 @@
 import { unitConvertDef } from "@rekn/contracts/tools";
 
-import { simulateLatency } from "./simulate-latency";
-
 const CONVERSIONS: Record<string, Record<string, (v: number) => number>> = {
   km: { miles: (v) => v * 0.621_371, m: (v) => v * 1000 },
   miles: { km: (v) => v * 1.609_34, m: (v) => v * 1609.34 },
@@ -28,8 +26,7 @@ const CONVERSIONS: Record<string, Record<string, (v: number) => number>> = {
   gbp: { usd: (v) => v * 1.266, eur: (v) => v * 1.166, jpy: (v) => v * 189.3 },
 };
 
-export const unitConvertServer = unitConvertDef.server(async (args) => {
-  await simulateLatency();
+export const unitConvertServer = unitConvertDef.server((args) => {
   const from = args.from.toLowerCase();
   const to = args.to.toLowerCase();
   const converter = CONVERSIONS[from]?.[to];

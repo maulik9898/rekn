@@ -19,11 +19,6 @@ export type ServerToolName = (typeof serverTools)[number]["name"];
 
 export const codeModeToolNames = [
   "getTime",
-  // "getWeather",
-  // "rollDice",
-  // "unitConvert",
-  // "createReminder",
-  // "searchContacts",
 ] as const satisfies readonly ServerToolName[];
 
 export type CodeModeToolName = (typeof codeModeToolNames)[number];

@@ -1,3 +1,5 @@
+import { getEventMeta } from "@orpc/client";
+import type { StreamChunk } from "@tanstack/ai";
 import { Check, Copy, Search, Terminal, X } from "lucide-react";
 import {
   type ReactNode,
@@ -9,6 +11,8 @@ import {
 } from "react";
 
 import { AgentProgress } from "@/components/agent-progress";
+import { isRestateIdlePullTimeout } from "@/lib/restate-stream-errors";
+import { client } from "@/utils/orpc";
 
 /* ---------------------------------------------------------------------------
  * Event type config — each AG-UI event type maps to a group + tone. Visual
@@ -39,6 +43,7 @@ const TYPE_CFG: Record<string, TypeCfg> = {
 };
 
 const FALLBACK_CFG: TypeCfg = { group: "other", tone: "neutral" };
+const STREAM_RETRY_DELAY_MS = 500;
 
 const GROUPS: { key: string; label: string; tone: Tone }[] = [
   { key: "snapshot", label: "snap", tone: "neutral" },
@@ -192,37 +197,133 @@ function preview(e: StreamEvent): string {
 }
 
 /* ---------------------------------------------------------------------------
- * Data hook — polls the durable stream endpoint
+ * Data hook
  * ------------------------------------------------------------------------- */
+
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let timeout: number;
+    const onAbort = () => {
+      window.clearTimeout(timeout);
+      resolve();
+    };
+    timeout = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function streamEventFromChunk(
+  chunk: StreamChunk,
+  fallbackOffset: string | undefined
+): { event: StreamEvent; offset: string | undefined } {
+  const event = chunk as unknown as StreamEvent;
+  const offset = getEventMeta(chunk)?.id ?? fallbackOffset;
+  return {
+    event: offset ? { ...event, offset } : event,
+    offset,
+  };
+}
+
+async function consumeStreamEvents({
+  onConnected,
+  onEvent,
+  sessionId,
+  signal,
+  startOffset,
+}: {
+  onConnected: () => void;
+  onEvent: (event: StreamEvent) => void;
+  sessionId: string;
+  signal: AbortSignal;
+  startOffset: string | undefined;
+}): Promise<string | undefined> {
+  let offset = startOffset;
+  const stream = await client.subscribeAgentSessionStream(
+    { sessionId, offset },
+    { signal }
+  );
+  onConnected();
+
+  for await (const chunk of stream as AsyncIterable<StreamChunk>) {
+    if (signal.aborted) {
+      return offset;
+    }
+    const next = streamEventFromChunk(chunk, offset);
+    offset = next.offset;
+    onEvent(next.event);
+  }
+
+  return offset;
+}
+
+function reportStreamError(err: unknown): void {
+  if (!isRestateIdlePullTimeout(err)) {
+    console.warn("[stream-debug] subscribe failed", err);
+  }
+}
+
+async function runStreamEventSubscription({
+  onIdle,
+  onEvent,
+  sessionId,
+  signal,
+}: {
+  onIdle: () => void;
+  onEvent: (event: StreamEvent) => void;
+  sessionId: string;
+  signal: AbortSignal;
+}): Promise<void> {
+  let offset: string | undefined;
+
+  while (!signal.aborted) {
+    try {
+      offset = await consumeStreamEvents({
+        onConnected: onIdle,
+        onEvent,
+        sessionId,
+        signal,
+        startOffset: offset,
+      });
+    } catch (err) {
+      if (signal.aborted) {
+        return;
+      }
+      reportStreamError(err);
+    } finally {
+      if (!signal.aborted) {
+        onIdle();
+      }
+    }
+
+    await wait(STREAM_RETRY_DELAY_MS, signal);
+  }
+}
 
 function useStreamEvents(sessionId: string) {
   const [events, setEvents] = useState<StreamEvent[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let active = true;
-    const poll = async () => {
-      try {
-        const res = await fetch(`/ds/sessions/${sessionId}`);
-        if (res.ok && active) {
-          const data = await res.json();
-          if (Array.isArray(data)) {
-            setEvents(data);
-          }
-        }
-      } catch {
-        // stream may not exist yet
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
+    const controller = new AbortController();
+    runStreamEventSubscription({
+      onIdle: () => setLoading(false),
+      onEvent: (event) => setEvents((current) => [...current, event]),
+      sessionId,
+      signal: controller.signal,
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) {
+        reportStreamError(err);
+        setLoading(false);
       }
-    };
-    poll();
-    const id = setInterval(poll, 2000);
+    });
     return () => {
-      active = false;
-      clearInterval(id);
+      controller.abort();
     };
   }, [sessionId]);
 

@@ -12,6 +12,10 @@ import type { AgentSessionState } from "@/hooks/use-agent-session";
 import { cn } from "@/lib/utils";
 
 type MessagePart = AgentSessionState["messages"][number]["parts"][number];
+type ToolCallRenderablePart = Extract<MessagePart, { type: "tool-call" }> & {
+  output?: Record<string, unknown>;
+};
+type ToolResultRenderablePart = Extract<MessagePart, { type: "tool-result" }>;
 
 export function MessageRow({
   message,
@@ -41,6 +45,9 @@ export function MessageRow({
 
   const isUser = message.role === "user";
   const userText = isUser ? gatherText(message.parts) : "";
+  const toolResultsById = isUser
+    ? undefined
+    : buildToolResultsById(message.parts);
 
   if (isUser) {
     return (
@@ -107,6 +114,7 @@ export function MessageRow({
             onSelectAgent={onSelectAgent}
             parentSessionId={parentSessionId}
             part={part}
+            toolResultsById={toolResultsById}
           />
         ))}
       </div>
@@ -120,12 +128,14 @@ function PartRenderer({
   isStreaming,
   parentSessionId,
   onSelectAgent,
+  toolResultsById,
 }: {
   part: MessagePart;
   isUser: boolean;
   isStreaming: boolean;
   parentSessionId: string;
   onSelectAgent?: (agentId: string) => void;
+  toolResultsById?: Map<string, Record<string, unknown>>;
 }) {
   if (part.type === "text") {
     const text = (part as { content: string }).content;
@@ -143,16 +153,73 @@ function PartRenderer({
   }
 
   if (part.type === "tool-call") {
+    const renderedPart = applyToolResultFallback(part, toolResultsById);
     return (
       <ToolCall
         onSelectAgent={onSelectAgent}
         parentSessionId={parentSessionId}
-        part={part as never}
+        part={renderedPart as never}
       />
     );
   }
 
   return null;
+}
+
+function applyToolResultFallback(
+  part: MessagePart,
+  toolResultsById: Map<string, Record<string, unknown>> | undefined
+): ToolCallRenderablePart {
+  const toolPart = part as ToolCallRenderablePart;
+  if (toolPart.output !== undefined || !toolPart.id) {
+    return toolPart;
+  }
+  const output = toolResultsById?.get(toolPart.id);
+  return output === undefined ? toolPart : { ...toolPart, output };
+}
+
+function buildToolResultsById(
+  parts: MessagePart[]
+): Map<string, Record<string, unknown>> {
+  const results = new Map<string, Record<string, unknown>>();
+  for (const part of parts) {
+    if (isToolResultPart(part)) {
+      results.set(part.toolCallId, toolResultOutput(part));
+    }
+  }
+  return results;
+}
+
+function isToolResultPart(part: MessagePart): part is ToolResultRenderablePart {
+  return (
+    part.type === "tool-result" &&
+    typeof part.toolCallId === "string" &&
+    typeof part.content === "string"
+  );
+}
+
+function toolResultOutput(
+  part: ToolResultRenderablePart
+): Record<string, unknown> {
+  if (part.state === "error") {
+    return { error: part.error ?? parseToolResultContent(part.content) };
+  }
+  return toOutputRecord(parseToolResultContent(part.content));
+}
+
+function parseToolResultContent(content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    return content;
+  }
+}
+
+function toOutputRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return { result: value };
 }
 
 function gatherText(parts: MessagePart[]): string {

@@ -1,12 +1,10 @@
 import * as restate from "@restatedev/restate-sdk";
 import type { ServerTool, ToolExecutionContext } from "@tanstack/ai";
 import logger from "../../lib/logger";
-import type {
-  AgentSession,
-  AgentSessionCtx,
-} from "../../restate/services/agent-session";
+import type { AgentSessionCtx } from "../../restate/services/agent-session";
 import { codeModeToolNames, serverTools } from "../tools";
 import { buildCodeModeTools } from "./code-mode";
+import { createSandboxTools } from "./sandbox-tools";
 import { createSystemTools } from "./system-tools";
 
 export interface AgentTools {
@@ -16,8 +14,6 @@ export interface AgentTools {
 
 const codeModeSet = new Set<string>(codeModeToolNames);
 
-// Partition once at module load — `serverTools` and `codeModeToolNames` are
-// both immutable imports. Keeps per-turn cost to O(1).
 const CODE_MODE_SOURCE_TOOLS: ServerTool[] = serverTools.filter((t) =>
   codeModeSet.has(t.name)
 );
@@ -25,22 +21,11 @@ const DIRECT_SOURCE_TOOLS: ServerTool[] = serverTools.filter(
   (t) => !codeModeSet.has(t.name) && typeof t.execute === "function"
 );
 
-type CounterFn = () => number;
-
-type ErrorPayload = (message: string) => unknown;
-
-/**
- * Wrap a tool's `execute` so each call journals as a single `ctx.run` step.
- * Real tool errors return the shaped payload; Restate control-flow errors
- * (TerminalError, suspension, closed, retryable) are re-thrown so the runtime
- * can drive its own retry/cancel semantics.
- */
 function wrapTool(
   ctx: AgentSessionCtx,
   tool: ServerTool,
   stepPrefix: string,
-  nextIndex: CounterFn,
-  errorPayload: ErrorPayload
+  nextIndex: () => number
 ): ServerTool {
   // biome-ignore lint/style/noNonNullAssertion: callers only pass tools with execute present
   const executeFn = tool.execute!;
@@ -60,9 +45,9 @@ function wrapTool(
           { err: error, tool: stepPrefix, callIndex },
           "caught non-RestateError in tool wrapper"
         );
-        return errorPayload(
-          error instanceof Error ? error.message : String(error)
-        );
+        return {
+          error: error instanceof Error ? error.message : String(error),
+        };
       }
     },
   };
@@ -70,17 +55,12 @@ function wrapTool(
 
 export function buildAgentTools(
   ctx: AgentSessionCtx,
-  agentSessionDef: AgentSession,
-  actorId: string
+  actorId: string,
+  sandboxId: string | undefined
 ): AgentTools {
-  // Must be local — multiple sessions share a Node process; a module-global
-  // counter would corrupt ctx.run() step names on replay.
   let toolCallCounter = 0;
-  const nextIndex: CounterFn = () => toolCallCounter++;
+  const nextIndex = () => toolCallCounter++;
 
-  // Code-mode source tools are passed RAW to the V8 sandbox (no individual
-  // ctx.run) so Promise.all parallelism works inside generated code. Only the
-  // outer codeModeTool.execute is journaled as a batch.
   const { tool: codeModeTool, systemPrompt: codeModeSystemPrompt } =
     buildCodeModeTools(CODE_MODE_SOURCE_TOOLS);
 
@@ -88,22 +68,23 @@ export function buildAgentTools(
     ctx,
     codeModeTool,
     "tool:codeMode",
-    nextIndex,
-    (message) => ({ success: false, error: { message } })
+    nextIndex
   );
 
   const directTools = DIRECT_SOURCE_TOOLS.map((tool) =>
-    wrapTool(ctx, tool, `tool:${tool.name}`, nextIndex, (message) => ({
-      error: message,
-    }))
+    wrapTool(ctx, tool, `tool:${tool.name}`, nextIndex)
   );
 
-  // INVARIANT: system tools must NOT be wrapped in ctx.run() — they call
-  // ctx.set / ctx.objectClient / ctx.rand, which are forbidden inside ctx.run.
-  const systemTools = createSystemTools(ctx, agentSessionDef, actorId);
+  const systemTools = createSystemTools(ctx, actorId, sandboxId);
+  const sandboxTools = createSandboxTools(ctx, sandboxId);
 
   return {
-    tools: [wrappedCodeModeTool, ...directTools, ...systemTools],
+    tools: [
+      wrappedCodeModeTool,
+      ...directTools,
+      ...systemTools,
+      ...sandboxTools,
+    ],
     codeModeSystemPrompt,
   };
 }

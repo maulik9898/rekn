@@ -2,7 +2,7 @@
 
 ## Overview
 
-A system for running multiple AI agents durably, with support for tool-call streaming, human-in-loop, subagents (blocking and async), background container tasks, and real-time multi-user observability via durable streams.
+A system for running multiple AI agents durably, with support for tool-call streaming, human-in-loop, subagents (blocking and async), background container tasks, and real-time multi-user observability via Restate Virtual Object snapshots plus Restate pub/sub fanout.
 
 ---
 
@@ -11,7 +11,7 @@ A system for running multiple AI agents durably, with support for tool-call stre
 | Layer | Technology | Role |
 |---|---|---|
 | **Durable Execution** | [Restate](https://restate.dev) (BSL, self-hosted) | Actor model (Virtual Objects), crash recovery via journal replay, exactly-once tool execution, human-in-loop (Awakeables), durable RPC for subagents |
-| **Client Streaming** | [Durable Streams](https://durablestreams.com) (open protocol) | Real-time token/event streaming to clients via SSE, multi-subscriber fan-out, offset-based replay, client reconnect, producer idempotency |
+| **Client Streaming** | Restate pub/sub + oRPC event iterators + TanStack AG-UI | Live fanout of raw `StreamChunk` events. Correctness and reconnect recovery come from AgentSession VO snapshots, not stream replay. |
 | **Metadata Store** | PostgreSQL | Workflow DAG definitions, agent configurations, user/org metadata |
 | **Workflow DAG Engine** | Custom (thin, on Restate) | Static graph execution, node scheduling, edge condition evaluation |
 | **Steer Side-channel** | Redis / in-memory | Mid-turn message injection — checked by agent between tool calls. Bypasses Restate's single-writer queue since steer is ephemeral, not durable. |
@@ -25,13 +25,13 @@ A system for running multiple AI agents durably, with support for tool-call stre
 - **Simpler ops** — single Rust binary vs Temporal's multi-service + external DB deployment
 - **Journal-based crash recovery** — `ctx.run()` wraps each step, replayed on crash with zero recovery code
 
-### Why Durable Streams (not custom pub/sub)
+### Why Restate Pub/Sub + VO Snapshots
 
-- **Durability** — survives disconnects, replayable from any offset (Restate's built-in streaming is not durable)
-- **Multi-subscriber** — multiple users/agents watching the same stream simultaneously
-- **AI SDK integrations** — `@durable-streams/aisdk-transport` for Vercel AI SDK, TanStack AI
-- **Producer idempotency** — `Producer-Id` / `Producer-Epoch` / `Producer-Seq` headers prevent duplicate events on crash recovery
-- **Standard protocol** — HTTP/SSE, browser-native, CDN-friendly
+- **Single source of truth** — `AgentSession` VO state owns committed messages, active run drafts, status, and version.
+- **Live fanout only** — Restate pub/sub distributes raw AG-UI chunks to all subscribers but is not transcript storage.
+- **Simple reconnect** — clients call `getAgentSessionSnapshot()` after reconnect and then reopen the live subscription from the pub/sub tail.
+- **Protocol purity** — oRPC yields TanStack AG-UI `StreamChunk` payloads directly; event IDs live in oRPC metadata, not the payload.
+- **Durable execution remains Restate-native** — current LLM calls stay inside Restate journaling; true provider token-by-token delivery is a separate durability tradeoff.
 
 ### Deployment Topology
 
@@ -42,28 +42,28 @@ A system for running multiple AI agents durably, with support for tool-call stre
 │  Fastify API  :3000  ← public          │
 │    • auth, RBAC, rate limiting         │
 │    • calls Restate via typed client    │
-│    • proxies Durable Streams with auth │
+│    • exposes oRPC event iterators      │
 │                                        │
 │  Restate Handlers  :9080  ← internal   │
 │    • agent turn loop, tool execution   │
-│    • writes to Durable Streams via     │
-│      toDurableStreamResponse or        │
-│      IdempotentProducer                │
+│    • writes VO snapshots and publishes │
+│      raw AG-UI chunks to pub/sub       │
 │    • NOT exposed to internet           │
 └──────────┬─────────┬───────────────────┘
            │         │            │
            ▼         ▼            ▼
-┌──────────────┐  ┌──────────────────┐  ┌──────────────────────┐
-│  PostgreSQL  │  │  Restate Server  │  │  Durable Streams     │
-│  :5432       │  │  (single binary) │  │  (Caddy binary)      │
-└──────────────┘  │  :8080 internal  │  │  :4437 internal      │
-                  └──────────────────┘  │  LMDB + append logs  │
-                                        └──────────▲───────────┘
-                                                   │
-                                         Clients ──SSE──┘
+┌──────────────┐  ┌──────────────────┐
+│  PostgreSQL  │  │  Restate Server  │
+│  :5432       │  │  (single binary) │
+└──────────────┘  │  :8080 internal  │
+                  │  VO state +      │
+                  │  pub/sub topics  │
+                  └──────────▲───────┘
+                             │
+                   Clients ──┘ via Fastify/oRPC
 ```
 
-- **4 processes total**: your app, Restate server, PostgreSQL, Durable Streams server
+- **3 processes total**: your app, Restate server, PostgreSQL
 - Restate is NOT embeddable — separate process, like a database
 - Fastify and Restate handlers run in the same Node.js process, two ports
 - Client request flow: Client → Fastify (:3000, auth) → Restate client SDK → Restate server (:8080) → Handlers (:9080)
@@ -89,11 +89,12 @@ A long-lived, stateful process representing a single agent instance. Every agent
 Agent Actor
   ├── POST /queue   → queue message (picked up after current turn ends)
   ├── POST /steer   → inject into current turn (piggybacks next tool result)
-  └── GET  /stream  → Durable Stream (SSE, multi-subscriber, replayable)
+  ├── GET  /snapshot → AgentSession VO state (committed messages + active draft)
+  └── GET  /stream   → oRPC event iterator over Restate pub/sub AG-UI chunks
 ```
 
-### Durable Stream
-An ordered, replayable, append-only event stream attached to each Agent Actor. Multiple users/agents can subscribe simultaneously. Survives disconnects — clients resume from last offset.
+### Realtime Session Stream
+An ordered live fanout topic attached to each Agent Actor. Multiple users/agents can subscribe simultaneously. It is not the source of history: clients repair disconnects by fetching the latest `AgentSession` snapshot and then resubscribing to live AG-UI chunks.
 
 ### Turn
 One round of agent execution. Starts with a user message (or queued message), ends when the model produces a response with no tool call at the end.
@@ -130,7 +131,7 @@ Notes:
     We reply to the model only when ALL N complete (success or error). Steer messages
     piggyback this same reply — injected alongside the batch of tool results.
   - CLEANUP: when a turn completes and the message queue is empty, the actor is torn down.
-    The durable stream survives independently (has its own TTL/retention).
+    Committed messages remain in AgentSession VO state; live pub/sub topics are only a fanout pipe.
 ```
 
 ---
@@ -194,12 +195,12 @@ Every agent has access to these built-in tools (in addition to any user-configur
 // Subagents
 create_subagent({ task, context, blocking, tools? })
   → blocking=true:  returns { result } after child completes
-  → blocking=false: returns { agent_id, stream_url } immediately
+  → blocking=false: returns { agent_id, session_id } immediately
 
 // Human in Loop (Restate Awakeable)
 wait_for_human({ prompt, options? })
   → creates Restate Awakeable (durable promise, no timeout by default)
-  → pauses agent, emits waiting_for_human event on stream with awakeable ID
+  → pauses agent, emits waiting_for_human lifecycle hint with awakeable ID
   → resumes when human responds via Fastify API endpoint (resolves the awakeable)
   → survives crashes indefinitely — no compute cost while suspended
 
@@ -214,115 +215,109 @@ execute_code({ command })
 
 ---
 
-## Streaming Architecture: Restate + Vercel AI SDK + Durable Streams
+## Streaming Architecture: Restate + TanStack AG-UI + Pub/Sub
 
 Three orthogonal layers — each solves a different problem:
 
 | Layer | What it does | Package |
 |---|---|---|
-| **LLM Abstraction** | Model-agnostic LLM calls, tool schemas, streaming interface | Vercel AI SDK (`ai`) |
-| **Durability** | Journals LLM responses so they survive crashes (replay from journal, not re-call LLM) | `@restatedev/vercel-ai-middleware` (`durableCalls(ctx)`) |
-| **Client Delivery** | Pipes output to a Durable Stream for multi-subscriber SSE, offset-based reconnect | `@durable-streams/aisdk-transport` (`toDurableStreamResponse`) |
+| **LLM Abstraction** | Model-agnostic chat loop, tool schemas, AG-UI `StreamChunk` events | TanStack AI (`@tanstack/ai`) |
+| **Durable State** | Stores committed messages, active run drafts, status, and snapshot version | `AgentSession` Restate Virtual Object |
+| **Client Delivery** | Live fanout of raw AG-UI chunks to all subscribers | `@restatedev/pubsub`, oRPC `eventIterator`, TanStack `SubscribeConnectionAdapter` |
 
 ### How they compose
 
-Durability and delivery are **separate concerns** that layer independently:
+State and delivery are separate concerns:
 
 ```
-streamText({ model: wrappedModel, tools, messages })
+Client ── getAgentSessionSnapshot(sessionId) ──► Fastify/oRPC ──► AgentSession VO
     │
-    ├── durableCalls(ctx) ──► journals complete response to Restate journal
-    │                         (internal — crash recovery checkpoint)
-    │
-    └── result.toUIMessageStream() ──► toDurableStreamResponse({ source, stream })
-                                        │
-                                        ├── writes chunks to Durable Stream (HTTP POST)
-                                        └── returns read URL to client
-                                              │
-                                              └── Client subscribes via SSE (?live=sse)
+    └── subscribeAgentSessionStream(sessionId)
+          │
+          └── Restate pub/sub topic agent-session:{sessionId}
+
+AgentSession VO turn loop
+    ├── creates activeRun draft in VO state
+    ├── calls TanStack chat()
+    ├── processes chunks with StreamProcessor
+    ├── persists activeRun.draftMessages on semantic boundaries/throttle
+    ├── publishes raw AG-UI chunks to pub/sub
+    └── promotes activeRun.draftMessages to committed messages on success
 ```
 
-- `durableCalls` wraps the **model** — makes the LLM call crash-recoverable
-- `toDurableStreamResponse` wraps the **output** — delivers it to clients via Durable Stream
-- Neither knows about the other. They compose because they operate on different boundaries.
+- `AgentSession` VO state is the source of truth.
+- Restate pub/sub is the live pipe only; losing pub/sub history is acceptable because clients resync from `getAgentSessionSnapshot()`.
+- The stream payload remains a raw TanStack AG-UI `StreamChunk`. Offset or event metadata is carried by oRPC event metadata, not wrapped into the payload.
 
-### Durable Stream protocol details used
+### Event Types
 
-- **Create**: `PUT /v1/stream/{agentId}` with `Content-Type: application/json`
-- **Append**: `POST /v1/stream/{agentId}` with event payload
-- **Subscribe**: `GET /v1/stream/{agentId}?offset={lastOffset}&live=sse`
-- **Close**: `POST` with `Stream-Closed: true` header when agent completes
-- **Retention**: `Stream-TTL` (sliding window) or `Stream-Expires-At` (absolute)
+The agent stream uses current TanStack AG-UI event types:
 
-### Producer idempotency (crash safety)
+- `RUN_STARTED`, `RUN_FINISHED`, `RUN_ERROR`
+- `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`, `TEXT_MESSAGE_END`
+- `TOOL_CALL_START`, `TOOL_CALL_ARGS`, `TOOL_CALL_END`
+- `STEP_STARTED`, `STEP_FINISHED`
+- `CUSTOM` for Rekn lifecycle hints such as turn status
 
-Three headers on every append, all-or-nothing:
+Snapshots are not sent as AG-UI events. Snapshot repair is an API read:
 
-| Header | Source | Purpose |
-|---|---|---|
-| `Producer-Id` | `agentId` | Stable per agent |
-| `Producer-Epoch` | Virtual Object turn counter (`ctx.get/set`) | Incremented per turn, monotonic, survives crashes |
-| `Producer-Seq` | In-handler counter | Incremented per event within a turn |
-
-Server dedup: same epoch + seq ≤ last → idempotent no-op. Old epoch → `403 Forbidden` (zombie fenced). Gap in seq → `409 Conflict`.
-
-### Crash during streaming
-
-- Tokens already written to Durable Stream remain (stream is append-only)
-- `durableCalls` journals the complete response after streaming finishes — if crash happens before this, the journal entry is incomplete
-- On recovery: Restate replays handler, `durableCalls` re-calls LLM, new Producer-Epoch fences old writes
-- Client reconnects with `?offset={lastOffset}` — sees the new attempt's tokens from that point
-
-### What we use from each package
-
-| Package | What we use | What we skip |
-|---|---|---|
-| Vercel AI SDK (`ai`) | `streamText`, `generateText`, `tool()`, `onStepFinish` | — |
-| `@restatedev/vercel-ai-middleware` | `durableCalls(ctx)` for LLM call journaling | `@restatedev/pubsub` (replaced by Durable Streams) |
-| `@durable-streams/aisdk-transport` | `toDurableStreamResponse` (server), possibly `createDurableChatTransport` (client) | — |
-| `@durable-streams/client` | `IdempotentProducer` for manual event appends (tool_call, tool_result, lifecycle events) | — |
-
-### Deployment: Durable Streams server
-
-```
-Your Node.js Process    Restate Server    PostgreSQL    Durable Streams (Caddy)
-:3000 + :9080           :8080             :5432         :4437
+```typescript
+getAgentSessionSnapshot(sessionId)
+// -> { messages, activeRun, status, version }
 ```
 
-- Caddy-based single binary with LMDB + append-only log files (production-ready)
-- Or Node.js `@durable-streams/server` for dev/test (in-memory only)
-- Scales to 1M concurrent subscribers per stream via CDN connection collapsing
+### Publisher Idempotency
+
+Each pub/sub publish uses a deterministic idempotency key:
+
+```
+${sessionId}:${turnEpoch}:${seq}
+```
+
+`turnEpoch` is stored in VO state and increments per turn. `seq` increments per AG-UI chunk within the turn.
+
+### Crash During Streaming
+
+- VO state updates that have been persisted remain available via `getAgentSessionSnapshot()`.
+- Published pub/sub messages are best-effort live delivery; replay correctness does not depend on retaining them.
+- Current v1 LLM calls are still made through the durable Restate turn path and may buffer model chunks inside `ctx.run`.
+- If a turn fails or is cancelled, committed messages remain unchanged and `activeRun` is marked `failed` or `cancelled` with the last draft.
+
+### Frontend Flow
+
+- Initial render calls `getAgentSessionSnapshot()`.
+- Chat messages are `snapshot.activeRun?.draftMessages ?? snapshot.messages`.
+- The TanStack `useChat` connection is a `SubscribeConnectionAdapter`.
+- `subscribe()` yields raw `StreamChunk` values from `subscribeAgentSessionStream`.
+- `send()` posts the latest user message through `sendAgentSessionMessage`.
+- On reconnect or subscription failure, the client refetches the snapshot, calls `chat.setMessages(...)`, and opens a fresh live subscription.
 
 ---
 
-## Durable Stream Event Format
+## AG-UI Event Format
 
-Each agent's stream contains a full activity log:
+Each agent's live stream contains raw AG-UI chunks, for example:
 
 ```jsonl
-{ "type": "turn_start", "turn_id": "...", "input": "..." }
-{ "type": "token", "data": "I need to research..." }
-{ "type": "tool_call", "id": "tc_1", "tool": "create_subagent", "input": {...} }
-{ "type": "tool_result", "id": "tc_1", "output": { "agent_id": "abc-1", "stream_url": "..." } }
-{ "type": "tool_call", "id": "tc_2", "tool": "execute_code", "input": {...} }
-{ "type": "tool_result", "id": "tc_2", "output": { "stdout": "...", "exit_code": 0 } }
-{ "type": "steer_received", "message": "focus on performance" }
-{ "type": "waiting_for_human", "prompt": "approve this plan?", "options": ["yes", "no"] }
-{ "type": "human_response", "response": "yes" }
-{ "type": "token", "data": "Based on the research..." }
-{ "type": "turn_complete", "turn_id": "..." }
-{ "type": "turn_cancelled", "turn_id": "..." }
-{ "type": "agent_complete", "final_output": "..." }
+{ "type": "RUN_STARTED", "threadId": "..." }
+{ "type": "TEXT_MESSAGE_START", "messageId": "..." }
+{ "type": "TEXT_MESSAGE_CONTENT", "messageId": "...", "delta": "I need to research..." }
+{ "type": "TOOL_CALL_START", "toolCallId": "tc_1", "toolCallName": "create_subagent" }
+{ "type": "TOOL_CALL_ARGS", "toolCallId": "tc_1", "delta": "{...}" }
+{ "type": "TOOL_CALL_END", "toolCallId": "tc_1" }
+{ "type": "TEXT_MESSAGE_END", "messageId": "..." }
+{ "type": "RUN_FINISHED", "threadId": "..." }
 ```
 
-Clients discover subagents by watching for `tool_call` events with `tool: "create_subagent"` and subscribing to the returned `stream_url`.
+Clients discover tool activity by rendering AG-UI tool-call parts from TanStack `useChat`.
 
 ### Turn Cancellation
 
 `POST /cancel` on an agent actor aborts the running turn:
 - Aborts in-flight LLM call
 - Aborts in-flight tool calls (best-effort — external tools may have side effects)
-- Emits `turn_cancelled` event on stream
+- Publishes `RUN_ERROR` or app-specific `CUSTOM` lifecycle status as needed
+- Marks `activeRun.status` as `cancelled`; committed messages remain unchanged
 - Transitions to IDLE, drains queue as normal
 
 ---
@@ -393,7 +388,7 @@ One sandbox per workflow. All nodes (agents, code nodes, subagents) share the sa
 - Single-writer ensures no concurrent filesystem corruption
 
 ### Workflow Stream
-The workflow itself has a Durable Stream showing high-level transitions:
+The workflow itself can expose a pub/sub lifecycle topic showing high-level transitions:
 ```jsonl
 { "type": "workflow_start", "workflow_id": "..." }
 { "type": "node_start", "node": "plan", "nodeType": "agent", "agent_id": "abc" }
@@ -412,7 +407,7 @@ The workflow itself has a Durable Stream showing high-level transitions:
 ```
 ┌─────────────────────────────────────────────┐
 │  Client Layer (UI / API consumers)          │
-│  - Subscribe to any stream (SSE)            │
+│  - Subscribe to live oRPC event iterators   │
 │  - Send queue/steer to any agent            │
 │  - View workflow graph + live status         │
 ├─────────────────────────────────────────────┤
@@ -420,7 +415,7 @@ The workflow itself has a Durable Stream showing high-level transitions:
 │  - Auth, RBAC, rate limiting                │
 │  - Create workflows, standalone agents      │
 │  - Route queue/steer messages               │
-│  - Proxy Durable Streams with auth          │
+│  - Expose snapshots and raw AG-UI streams   │
 │  - Resolve awakeables (human responses)     │
 ├─────────────────────────────────────────────┤
 │  Workflow Engine                            │
@@ -437,10 +432,10 @@ The workflow itself has a Durable Stream showing high-level transitions:
 │  - Tool execution                           │
 ├─────────────────────────────────────────────┤
 │  Stream Layer                               │
-│  - One stream per actor                     │
-│  - Append-only, ordered, replayable         │
+│  - One pub/sub topic per actor/session      │
+│  - Ordered live fanout                      │
 │  - Multi-subscriber fan-out                 │
-│  - Offset-based resumption                  │
+│  - Snapshot-based resync                    │
 ├─────────────────────────────────────────────┤
 │  Execution Layer                            │
 │  - LLM calls (streaming)                   │
@@ -466,19 +461,19 @@ This enables team patterns (multiple agents collaborating) with zero additional 
 
 ## Crash Recovery & Durability
 
-Handled by Restate's journal-based replay + Durable Streams' producer idempotency:
+Handled by Restate's journal-based replay + AgentSession VO state:
 
 - **Checkpointing**: every `ctx.run()` call (each LLM call, each tool call) is a journal entry. Results are persisted before returning.
 - **What is checkpointed**: the return value of each `ctx.run()` step + Virtual Object K/V state (`ctx.get`/`ctx.set`)
 - **Recovery flow**: process crashes → Restate detects failure → restarts handler → replays journal (completed steps return cached results, not re-executed) → resumes at first incomplete step
 - **Idempotency**: completed `ctx.run()` steps are never re-executed on replay. Only the step that was in-flight at crash time re-runs.
-- **Durable Stream safety**: `Producer-Epoch` (from Virtual Object turn counter) fences zombie producers. Old epoch writes → `403 Forbidden`. Duplicate seq writes → idempotent no-op. See "Streaming Architecture" section for details.
-- **Separation of concerns**: Restate journals the LLM response (durability). Durable Streams delivers it to clients (streaming). These are independent — a crash in one does not affect the other.
+- **Pub/sub idempotency**: AG-UI chunk publishes use `${sessionId}:${turnEpoch}:${seq}` idempotency keys to avoid duplicate live events on handler replay.
+- **Separation of concerns**: AgentSession VO state provides correctness; Restate pub/sub provides live delivery. A lost live event is repaired by refetching `getAgentSessionSnapshot()`.
 
 ### What Restate Does NOT Handle (we build)
 
 - **Steer delivery**: side-channel checked between tool calls (Redis key or in-memory). Restate's single-writer queue blocks concurrent handlers.
-- **Client-facing streaming**: Restate has no durable streaming primitive → Durable Streams handles this. Output is piped via `toDurableStreamResponse` or manual `IdempotentProducer` appends.
+- **Client-facing streaming repair**: pub/sub is not retained history; clients must repair via `getAgentSessionSnapshot()` before resubscribing.
 - **Workflow DAG routing**: custom graph executor on top of Restate services.
 
 ---
@@ -488,7 +483,7 @@ Handled by Restate's journal-based replay + Durable Streams' producer idempotenc
 The following areas are acknowledged but intentionally deferred until the core architecture (actor model, streaming primitive, workflow engine) is resolved:
 
 ### Context Window Management
-How the LLM context is assembled from the durable stream history. Includes: summarization strategy, token budgeting, what to always include vs compress vs drop. The stream is the full record; the context window is a materialized view of it.
+How the LLM context is assembled from committed session messages and future transcript storage. Includes: summarization strategy, token budgeting, what to always include vs compress vs drop. The VO message history is the current record; a Postgres transcript table can become the long-term materialized record later.
 
 ### Error Handling & Retry Semantics
 Policies for: LLM call failures (rate limits, timeouts), tool call errors, subagent crashes, `wait_for_human` timeouts. Retry strategies, backoff, how errors surface to the model vs the user.
@@ -510,19 +505,16 @@ Who can create/steer/queue/cancel agents. Multi-tenant isolation. Stream access 
 
 ## References
 
-### Durable Streams
-- [Durable Streams — Concepts](https://durablestreams.com/concepts) — Core protocol: HTTP operations, offsets, producer idempotency, SSE, lifecycle
-- [Durable Streams — Vercel AI SDK Integration](https://durablestreams.com/vercel-ai-sdk) — `@durable-streams/aisdk-transport`, resumable chat transport
-- [`@durable-streams/aisdk-transport` README](https://github.com/durable-streams/durable-streams/blob/main/packages/aisdk-transport/README.md) — API reference: `toDurableStreamResponse`, `createDurableChatTransport`, response contract, progressive integration guide
-- [Durable Streams — TanStack AI Integration](https://durablestreams.com/tanstack-ai) — Durable session pattern, sync-based paradigm, multi-device collaboration
-- [Durable Transport for AI SDKs](https://electric-sql.com/blog/2026/03/24/durable-transport-ai-sdks) — Transport adapters for TanStack AI and Vercel AI SDK, sync-based architecture, multi-user collaboration via shared streams
-- [Durable Sessions for Collaborative AI](https://electric-sql.com/blog/2026/01/12/durable-sessions-for-collaborative-ai) — Session-level sync pattern: multiplexed chunks/presence/agents over single stream, TanStack DB materialization, optimistic mutations, multi-user multi-agent collaboration
-- [Durable Streams + Rivet Actors (PDF)](./Durable%20Streams%20+%20Rivet%20Actors.pdf) — Actors as brains, streams as pipes. Backpressure, crash recovery, client reconnect patterns
+### TanStack AI + AG-UI
+- [TanStack AG-UI chunk definitions](https://tanstack.com/ai/latest/docs/protocol/chunk-definitions) — Current stream chunk event types.
+- [TanStack connection adapters](https://tanstack.com/ai/latest/docs/chat/connection-adapters) — Custom `useChat` connection adapters.
 
-### Restate (Durable Execution)
+### Restate (Durable Execution + Realtime Fanout)
 - [Restate — AI Overview](https://docs.restate.dev/ai) — Durable agent primitives: Virtual Objects, journaling, awakeables, Vercel AI middleware
 - [Restate — Durable Agents Pattern](https://docs.restate.dev/ai/patterns/durable-agents) — Turn loop with `ctx.run()`, tool durability, crash recovery via journal replay
 - [Restate — Durable Sessions](https://docs.restate.dev/ai/patterns/durable-sessions) — Virtual Objects as chat sessions, K/V state for conversation history, built-in concurrency control (auto-queuing)
+- [Restate — Streaming Responses](https://docs.restate.dev/ai/patterns/streaming-responses) — Tradeoffs around streaming responses from durable handlers.
+- [`restatedev/pubsub`](https://github.com/restatedev/pubsub) — Restate pub/sub Virtual Object used for live fanout.
 - [Restate — Parallelization Pattern](https://docs.restate.dev/ai/patterns/parallelization) — `RestatePromise.all()` for parallel tool calls, per-step retry with partial progress preservation
 - [Restate — AI Examples Repo](https://github.com/restatedev/ai-examples) — Working examples: Vercel AI, OpenAI Agents, custom loops, human-in-loop, multi-agent
 - [Durable Coding Agent with Restate + Modal](https://www.restate.dev/blog/durable-coding-agent-with-restate-and-modal) — Production agent: plan → execute loop, sandbox lifecycle, out-of-band streaming, SAGA cleanup

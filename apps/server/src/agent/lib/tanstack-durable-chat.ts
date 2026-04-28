@@ -23,6 +23,46 @@ interface DurableChatAdapterConfig {
   model: OpenAIChatModel;
 }
 
+function ensureRunFinishedChunk(
+  buffered: StreamChunk[],
+  model: OpenAIChatModel,
+  stepIndex: number
+): void {
+  let runFinished = buffered.find((c) => c.type === "RUN_FINISHED");
+  const hasToolCalls = buffered.some((c) => c.type === "TOOL_CALL_START");
+
+  if (!runFinished) {
+    const runStarted = buffered.find((c) => c.type === "RUN_STARTED");
+    const lastChunkWithModel = buffered.findLast(
+      (c): c is StreamChunk & { model: string } =>
+        "model" in c && typeof c.model === "string"
+    );
+    runFinished = {
+      type: "RUN_FINISHED",
+      runId:
+        runStarted?.type === "RUN_STARTED"
+          ? runStarted.runId
+          : `run-${stepIndex.toString()}`,
+      model: lastChunkWithModel?.model ?? model,
+      timestamp: Date.now(),
+      usage: {
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+      },
+      finishReason: hasToolCalls ? "tool_calls" : "stop",
+    };
+    buffered.push(runFinished);
+  }
+
+  // Normalize finishReason: some models (e.g. gpt-5.4-mini) return "stop"
+  // even when tool calls are present. TanStack AI requires "tool_calls"
+  // to enter the executeToolCalls phase.
+  if (hasToolCalls && runFinished.finishReason !== "tool_calls") {
+    runFinished.finishReason = "tool_calls";
+  }
+}
+
 export function createTanstackDurableChatAdapter(
   // biome-ignore lint/suspicious/noExplicitAny: adapter is state-agnostic, only uses ctx.run
   ctx: restate.ObjectContext<any>,
@@ -50,16 +90,7 @@ export function createTanstackDurableChatAdapter(
           throw new Error(msg);
         }
 
-        // Normalize finishReason: some models (e.g. gpt-5.4-mini) return "stop"
-        // even when tool calls are present. TanStack AI requires "tool_calls"
-        // to enter the executeToolCalls phase.
-        const hasToolCalls = buffered.some((c) => c.type === "TOOL_CALL_START");
-        if (hasToolCalls) {
-          const runFinished = buffered.find((c) => c.type === "RUN_FINISHED");
-          if (runFinished && runFinished.finishReason !== "tool_calls") {
-            runFinished.finishReason = "tool_calls";
-          }
-        }
+        ensureRunFinishedChunk(buffered, config.model, stepIndex);
 
         return buffered;
       });

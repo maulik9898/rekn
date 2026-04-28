@@ -1,21 +1,20 @@
 import { deriveSubagentId } from "@rekn/contracts";
 import { createSubagentDef } from "@rekn/contracts/tools";
 import { RestatePromise } from "@restatedev/restate-sdk";
-import type { ServerTool } from "@tanstack/ai";
-// Type-only import breaks the circular dependency at runtime
+import { agentSession } from "@/restate/refs";
 import type {
-  AgentSession,
   AgentSessionCtx,
   MessageResult,
 } from "../../restate/services/agent-session";
 import { SUBAGENT_BLOCKING_TIMEOUT } from "../constants";
+import { markSystemTool, type SystemTool } from "./system-tool-brand";
 import { extractText } from "./utils";
 
 export function createSystemTools(
   ctx: AgentSessionCtx,
-  agentSessionDef: AgentSession,
-  actorId: string
-): ServerTool[] {
+  actorId: string,
+  sandboxId: string | undefined
+): SystemTool[] {
   const createSubagentTool = createSubagentDef.server(async (args, context) => {
     const toolCallId = context?.toolCallId;
     if (!toolCallId) {
@@ -30,13 +29,13 @@ export function createSystemTools(
     }));
 
     if (args.blocking) {
-      return await spawnBlocking(ctx, agentSessionDef, actorId, children);
+      return await spawnBlocking(ctx, actorId, sandboxId, children);
     }
 
-    return spawnAsync(ctx, agentSessionDef, actorId, children);
+    return spawnAsync(ctx, actorId, sandboxId, children);
   });
 
-  return [createSubagentTool];
+  return [markSystemTool(createSubagentTool)];
 }
 
 interface ChildSpec {
@@ -46,19 +45,21 @@ interface ChildSpec {
 
 async function spawnBlocking(
   ctx: AgentSessionCtx,
-  agentSessionDef: AgentSession,
   actorId: string,
+  sandboxId: string | undefined,
   children: ChildSpec[]
 ) {
   const childCalls = children.map((c) =>
-    ctx.objectClient(agentSessionDef, c.childId).message({
+    agentSession.client(ctx, c.childId).message({
+      kind: "user",
       content: c.task,
       sessionId: c.childId,
       actorId,
+      sandboxId,
+      messageId: ctx.rand.uuidv4(),
     })
   );
 
-  // allSettled so one failure doesn't abort others; orTimeout prevents indefinite suspension
   const settled = await RestatePromise.allSettled(childCalls).orTimeout(
     SUBAGENT_BLOCKING_TIMEOUT
   );
@@ -88,17 +89,19 @@ async function spawnBlocking(
 
 function spawnAsync(
   ctx: AgentSessionCtx,
-  agentSessionDef: AgentSession,
   actorId: string,
+  sandboxId: string | undefined,
   children: ChildSpec[]
 ) {
   for (const c of children) {
-    ctx.objectSendClient(agentSessionDef, c.childId).message({
+    agentSession.sendClient(ctx, c.childId).message({
+      kind: "user",
       content: c.task,
       sessionId: c.childId,
       actorId,
+      sandboxId,
+      messageId: ctx.rand.uuidv4(),
       parentSessionId: ctx.key,
-      subagentTask: c.task,
     });
   }
 

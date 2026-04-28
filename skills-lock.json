@@ -36,10 +36,40 @@
       "sourceType": "github",
       "computedHash": "70a5c25b8c6c99a7dd63f23377d70fd75e2211425da659996b6e2f7eeed08554"
     },
+    "mastra": {
+      "source": "mastra-ai/skills",
+      "sourceType": "github",
+      "computedHash": "b42f583342dfee7deb541f4d094f03e8748898257f1f884fa71de1fdba9f38a2"
+    },
+    "multiplayer-game": {
+      "source": "rivet-dev/skills",
+      "sourceType": "github",
+      "computedHash": "b21170fc886971d6fd5e129ec6516fb35e592f53159a7176bf68216e4effcef9"
+    },
     "restatedev": {
       "source": "docs.restate.dev",
       "sourceType": "well-known",
       "computedHash": "c8e671a995484e92d8d2f85c0ef974283cf92324b86543d63d37f45a948e740c"
+    },
+    "rivetkit": {
+      "source": "rivet-dev/skills",
+      "sourceType": "github",
+      "computedHash": "55e8c0c3e9df38d7d48fdd65c78b2212d27248f03c14310a5821a5fd719683bf"
+    },
+    "rivetkit-client-javascript": {
+      "source": "rivet-dev/skills",
+      "sourceType": "github",
+      "computedHash": "9a92026b211eb932cd9431cc5e932b4ff0dd9f8cc905be24e6fe06b160c72f9a"
+    },
+    "rivetkit-client-react": {
+      "source": "rivet-dev/skills",
+      "sourceType": "github",
+      "computedHash": "022ba489b3a6c22a4c1c789d233623ec1d86ff0030e23996c16038aa361a3928"
+    },
+    "sandbox-agent": {
+      "source": "rivet-dev/skills",
+      "sourceType": "github",
+      "computedHash": "52d74874f6b15618028981bff02054e392b52e2416396dd384f48ac75d769a58"
     }
   }
 }

@@ -1,13 +1,17 @@
-import { oc } from "@orpc/contract";
+import { eventIterator, oc } from "@orpc/contract";
 
 import {
-  EnsureLifecycleStreamInputSchema,
-  EnsureLifecycleStreamResponseSchema,
-  GetAgentSessionHistoryInputSchema,
-  GetAgentSessionHistoryResponseSchema,
+  AgentSessionStreamChunkSchema,
+  AgentSessionStreamInputSchema,
+  CreateAgentSessionInputSchema,
+  CreateAgentSessionResponseSchema,
+  GetAgentSessionSnapshotInputSchema,
+  GetAgentSessionSnapshotResponseSchema,
   GetSessionStatusesInputSchema,
   GetSessionStatusesResponseSchema,
   HealthCheckResponseSchema,
+  LifecycleStreamEventSchema,
+  LifecycleStreamInputSchema,
   PrivateDataResponseSchema,
   protectedErrors,
   SendAgentSessionMessageInputSchema,
@@ -32,33 +36,55 @@ export const contract = {
     })
     .errors(protectedErrors)
     .output(PrivateDataResponseSchema),
-  getAgentSessionHistory: oc
+  getAgentSessionSnapshot: oc
     .route({
       method: "GET",
-      path: "/agent-sessions/{sessionId}/history",
+      path: "/agent-sessions/{sessionId}/snapshot",
       tags: ["Agents"],
-      summary: "Get message history for an agent session",
+      summary:
+        "Get the authoritative committed messages plus any active in-progress draft for an agent session.",
     })
-    .input(GetAgentSessionHistoryInputSchema)
-    .output(GetAgentSessionHistoryResponseSchema),
+    .input(GetAgentSessionSnapshotInputSchema)
+    .output(GetAgentSessionSnapshotResponseSchema),
+  subscribeAgentSessionStream: oc
+    .route({
+      method: "GET",
+      path: "/agent-sessions/{sessionId}/stream-orpc",
+      tags: ["Agents"],
+      summary:
+        "Subscribe to an agent session's raw AG-UI stream through an oRPC event iterator.",
+    })
+    .input(AgentSessionStreamInputSchema)
+    .output(eventIterator(AgentSessionStreamChunkSchema)),
+  createAgentSession: oc
+    .route({
+      method: "POST",
+      path: "/agent-sessions",
+      tags: ["Agents"],
+      summary:
+        "Create a new agent session. Either attaches to an existing sandbox by id or creates a fresh sandbox from config. Queues the first message and returns sessionId + sandboxId.",
+    })
+    .input(CreateAgentSessionInputSchema)
+    .output(CreateAgentSessionResponseSchema),
   sendAgentSessionMessage: oc
     .route({
       method: "POST",
       path: "/agent-sessions/messages",
       tags: ["Agents"],
-      summary: "Send a message to an agent session",
+      summary: "Send a message to an existing agent session",
     })
     .input(SendAgentSessionMessageInputSchema)
     .output(SendAgentSessionMessageResponseSchema),
-  ensureLifecycleStream: oc
+  subscribeLifecycleStream: oc
     .route({
-      method: "POST",
-      path: "/lifecycle/ensure",
+      method: "GET",
+      path: "/actors/{actorId}/lifecycle-stream-orpc",
       tags: ["Agents"],
-      summary: "Idempotently create the per-actor lifecycle stream",
+      summary:
+        "Subscribe to actor lifecycle events through an oRPC event iterator.",
     })
-    .input(EnsureLifecycleStreamInputSchema)
-    .output(EnsureLifecycleStreamResponseSchema),
+    .input(LifecycleStreamInputSchema)
+    .output(eventIterator(LifecycleStreamEventSchema)),
   getSessionStatuses: oc
     .route({
       method: "POST",
